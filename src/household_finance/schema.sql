@@ -1,5 +1,5 @@
 -- =============================================================================
--- Household Finance — SQLite schema, version 1
+-- Household Finance — SQLite schema, version 2
 -- Requires SQLite 3.37+ (STRICT tables). Applied by household_finance.db,
 -- which also sets the per-connection pragmas below.
 --
@@ -103,10 +103,11 @@ CREATE INDEX ix_import_batches_sha ON import_batches (file_sha256);
 -- A child must have the same kind as its parent (enforced by the app).
 --
 -- ARCHIVING (accounts and categories alike). An archived account keeps all
--- of its splits, reconciliations and budget history; it is only removed from
+-- of its splits, reconciliations and budget entries; it is only removed from
 -- the lists used to enter new data. Rules the app enforces:
 -- * Not offered in account/category pickers for new transactions or splits,
---   scheduled transactions, payee default categories or new budget lines.
+--   scheduled transactions, payee default categories, budget schedules or
+--   new budget entries.
 --   A payee whose default category is archived gets no category auto-filled.
 -- * Existing transactions still show it, and editing one may keep a split on
 --   it, but a split cannot be moved TO an archived account.
@@ -116,7 +117,10 @@ CREATE INDEX ix_import_batches_sha ON import_batches (file_sha256);
 --   un-archives its ancestors. So an active account never has an archived
 --   parent.
 -- * Archiving warns (does not block) when the balance is non-zero, there are
---   uncleared splits, or an active schedule uses the account.
+--   uncleared splits, or an active schedule or budget schedule uses the
+--   account.
+-- * Archiving a category whose all-time over/under budget is non-zero offers
+--   to add a budget adjustment that brings it to zero (see "Budget").
 -- * System accounts (is_system) cannot be archived (CHECK below).
 -- * Imports may still post to an archived account (e.g. a satellite mapping
 --   or a QIF category); the import summary lists those transactions.
@@ -357,29 +361,98 @@ BEGIN
 END;
 
 -- -----------------------------------------------------------------------------
--- Budgets: one amount per category per month
+-- Budget: a ledger of budget amounts per category, kept apart from the
+-- financial books. Nothing here touches an account balance or a report of
+-- actual income and spending.
+--
+-- * Each budget entry (header) has one or more lines; each line gives a
+--   category (an income or expense account, enforced by the app) and an
+--   amount in cents.
+-- * Sign: a line has the SAME sign as the actual splits it is compared
+--   with: budgeting $410 of Groceries is +41000, expecting $5,000 of salary
+--   is -500000. So for every category, over/under = actual - budgeted, and
+--   the UI flips signs for display as it does elsewhere.
+-- * Budgeted amount for ANY date range = SUM of lines whose entry_date falls
+--   in the range; compare with SUM of the category's splits in the same
+--   range (v_budget_activity). Unspent budget carries forward because
+--   nothing ever resets automatically; it is changed only by entries.
+-- * The usual view is all-time: everything from the earliest entry and
+--   transaction up to today, so a category's "over/under" is its carried-
+--   over balance.
+-- * Kinds:
+--     allocation  the regular amounts for a period (usually generated from a
+--                 budget schedule)
+--     adjustment  any other change: moving budget between categories (lines
+--                 net to zero), adding or removing budget overall (they do
+--                 not), or zeroing a category's all-time over/under, which
+--                 the app offers when a category is archived. The memo says
+--                 why.
+-- * Budget entries are created and edited only on the primary installation,
+--   and budget schedules run only there. Satellites receive them through
+--   the full database refresh; they are not part of the JSON export.
+-- * Changing a budget schedule never changes entries already generated from
+--   it, so past periods keep the amounts that applied at the time.
 -- -----------------------------------------------------------------------------
-CREATE TABLE budgets (
-  id          INTEGER NOT NULL PRIMARY KEY,
-  uuid        BLOB    NOT NULL UNIQUE CHECK (length(uuid) = 16),
-  name        TEXT    NOT NULL UNIQUE COLLATE NOCASE,
-  is_active   INTEGER NOT NULL DEFAULT 1 CHECK (is_active IN (0, 1)),
-  notes       TEXT    NULL,
-  created_by  INTEGER NULL REFERENCES users (id),
-  created_at  TEXT    NOT NULL DEFAULT CURRENT_TIMESTAMP,
-  updated_at  TEXT    NOT NULL DEFAULT CURRENT_TIMESTAMP
+CREATE TABLE budget_schedules (
+  id               INTEGER NOT NULL PRIMARY KEY,
+  uuid             BLOB    NOT NULL UNIQUE CHECK (length(uuid) = 16),
+  name             TEXT    NOT NULL,   -- "Monthly budget"
+  memo             TEXT    NOT NULL DEFAULT '',   -- copied to each generated entry
+  frequency        TEXT    NOT NULL
+                     CHECK (frequency IN ('once', 'daily', 'weekly', 'biweekly', 'semimonthly',
+                                          'monthly', 'quarterly', 'semiannually', 'annually')),
+  interval_count   INTEGER NOT NULL DEFAULT 1 CHECK (interval_count >= 1),   -- every N periods
+  next_due_date    TEXT    NOT NULL CHECK (next_due_date = date(next_due_date)),
+  end_date         TEXT    NULL CHECK (end_date IS NULL OR end_date = date(end_date)),
+  auto_enter       INTEGER NOT NULL DEFAULT 1 CHECK (auto_enter IN (0, 1)),  -- 0 = remind instead
+  is_active        INTEGER NOT NULL DEFAULT 1 CHECK (is_active IN (0, 1)),
+  created_by       INTEGER NULL REFERENCES users (id),
+  created_at       TEXT    NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_by       INTEGER NULL REFERENCES users (id),
+  updated_at       TEXT    NOT NULL DEFAULT CURRENT_TIMESTAMP
 ) STRICT;
+CREATE INDEX ix_budget_schedules_due ON budget_schedules (is_active, next_due_date);
 
-CREATE TABLE budget_lines (
-  id            INTEGER NOT NULL PRIMARY KEY,
-  budget_id     INTEGER NOT NULL REFERENCES budgets (id) ON DELETE CASCADE,
-  account_id    INTEGER NOT NULL REFERENCES accounts (id) ON DELETE CASCADE,  -- an income or expense category
-  period_start  TEXT    NOT NULL   -- first day of the month
-                  CHECK (period_start = date(period_start) AND substr(period_start, 9, 2) = '01'),
-  amount        INTEGER NOT NULL,  -- cents, entered as a positive number
-  UNIQUE (budget_id, account_id, period_start)
+CREATE TABLE budget_schedule_lines (
+  id                  INTEGER NOT NULL PRIMARY KEY,
+  budget_schedule_id  INTEGER NOT NULL REFERENCES budget_schedules (id) ON DELETE CASCADE,
+  account_id          INTEGER NOT NULL REFERENCES accounts (id) ON DELETE RESTRICT,  -- a category
+  amount              INTEGER NOT NULL,   -- cents, same sign rule as budget_entry_lines
+  memo                TEXT    NOT NULL DEFAULT '',
+  sort_order          INTEGER NOT NULL DEFAULT 0,
+  UNIQUE (budget_schedule_id, account_id)
 ) STRICT;
-CREATE INDEX ix_budget_lines_account ON budget_lines (account_id);
+CREATE INDEX ix_budget_schedule_lines_account ON budget_schedule_lines (account_id);
+
+CREATE TABLE budget_entries (
+  id                  INTEGER NOT NULL PRIMARY KEY,
+  uuid                BLOB    NOT NULL UNIQUE CHECK (length(uuid) = 16),
+  entry_date          TEXT    NOT NULL CHECK (entry_date = date(entry_date)),
+  kind                TEXT    NOT NULL CHECK (kind IN ('allocation', 'adjustment')),
+  memo                TEXT    NOT NULL DEFAULT '',
+  budget_schedule_id  INTEGER NULL REFERENCES budget_schedules (id) ON DELETE SET NULL,  -- generated from
+  import_batch_id     INTEGER NULL REFERENCES import_batches (id) ON DELETE SET NULL,
+  source_ref          TEXT    NULL,   -- e.g. the Quicken transaction it was converted from
+  created_by          INTEGER NULL REFERENCES users (id),
+  created_at          TEXT    NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_by          INTEGER NULL REFERENCES users (id),
+  updated_at          TEXT    NOT NULL DEFAULT CURRENT_TIMESTAMP
+) STRICT;
+CREATE INDEX ix_budget_entries_date ON budget_entries (entry_date);
+CREATE INDEX ix_budget_entries_schedule ON budget_entries (budget_schedule_id, entry_date);
+CREATE INDEX ix_budget_entries_import_batch ON budget_entries (import_batch_id);
+
+CREATE TABLE budget_entry_lines (
+  id               INTEGER NOT NULL PRIMARY KEY,
+  uuid             BLOB    NOT NULL UNIQUE CHECK (length(uuid) = 16),
+  budget_entry_id  INTEGER NOT NULL REFERENCES budget_entries (id) ON DELETE CASCADE,
+  account_id       INTEGER NOT NULL REFERENCES accounts (id) ON DELETE RESTRICT,  -- a category
+  amount           INTEGER NOT NULL,   -- cents, see the sign rule above
+  memo             TEXT    NOT NULL DEFAULT '',
+  sort_order       INTEGER NOT NULL DEFAULT 0
+) STRICT;
+CREATE INDEX ix_budget_entry_lines_entry ON budget_entry_lines (budget_entry_id);
+CREATE INDEX ix_budget_entry_lines_account ON budget_entry_lines (account_id, budget_entry_id, amount);
 
 -- -----------------------------------------------------------------------------
 -- Attachments (optional): files live on disk; only metadata is stored here
@@ -467,6 +540,22 @@ SELECT t.id AS transaction_id,
  GROUP BY t.id, t.txn_date
 HAVING imbalance <> 0 OR split_count = 0;
 
+-- Budgeted and actual amounts per category and date, one row per budget line
+-- or category split. Budget vs. actual for any range:
+--   SELECT account_id, SUM(budgeted), SUM(actual), SUM(actual) - SUM(budgeted)
+--     FROM v_budget_activity WHERE activity_date BETWEEN :from AND :to
+--    GROUP BY account_id;
+-- Over/under is positive when an expense is over budget or income is short.
+CREATE VIEW v_budget_activity AS
+SELECT e.entry_date AS activity_date, l.account_id, l.amount AS budgeted, 0 AS actual
+  FROM budget_entry_lines l
+  JOIN budget_entries e ON e.id = l.budget_entry_id
+UNION ALL
+SELECT s.txn_date, s.account_id, 0, s.amount
+  FROM splits s
+  JOIN accounts a ON a.id = s.account_id
+ WHERE a.kind IN ('income', 'expense');
+
 -- =============================================================================
 -- Seed data
 -- (The local installations row and the first user are created by the app's
@@ -479,4 +568,4 @@ INSERT INTO accounts (uuid, name, name_key, kind, subtype, is_system, notes) VAL
   (X'5d0f6e2a8c4b4f1e9a3d7b6c1e2f0a02', 'Uncategorized', 'uncategorized',
    'expense', 'category', 1, 'Used for transactions entered or imported without a category.');
 
-PRAGMA user_version = 1;
+PRAGMA user_version = 2;

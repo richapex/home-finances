@@ -32,7 +32,10 @@ and reports. It never connects to banks or cloud services.
 - Payees with default categories, and tags (Quicken classes import as tags)
 - Scheduled and recurring transactions, with optional automatic entry
 - Statement reconciliation
-- Monthly budgets by category
+- Envelope-style budgeting: budget amounts are kept in their own ledger,
+  apart from the books. Regular allocations come from a recurring schedule,
+  unspent budget carries forward, and budget can be moved between
+  categories. Over/under budget is available for any date range
 - Receipt and document attachments (files stored on disk)
 - Full audit log of inserts, updates and deletes
 - QIF import, with batches that can be rolled back (working)
@@ -77,6 +80,8 @@ Useful views:
   for the pickers used when entering transactions
 - `v_account_balances`: current, cleared and reconciled balance per account, in cents
 - `v_unbalanced_transactions`: an integrity check that should always return no rows
+- `v_budget_activity`: budgeted and actual amounts per category and date, for
+  budget vs. actual over any date range
 
 ### Creating the database
 
@@ -98,9 +103,10 @@ Not final yet:
 
 ```
 docs/
-  design-notes.md  Export/import format and rules, QIF import, performance, backups
+  design-notes.md  Export/import format and rules, QIF import, performance, backups,
+                   budgeting
 src/household_finance/
-  schema.sql       SQLite schema, version 1
+  schema.sql       SQLite schema, version 2
   db.py            Connections, schema creation, transactions, backups
   money.py         Cents <-> Decimal
   qif/             QIF parser, transfer matching, import plan, database writer

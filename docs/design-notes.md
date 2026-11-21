@@ -270,3 +270,88 @@ Commands are in the README ("Importing from Quicken").
 - Take a backup automatically before any import (QIF or JSON) and before a
   satellite refresh. The QIF command line already does this.
 - Attachment files on disk must be backed up alongside the database file.
+
+## 7. Budgeting
+
+### Background
+
+In Quicken the household budgets with a makeshift account, **Budget
+distribution**. Every month, two scheduled transactions ("Monthly Budget
+Distribution 1" and "2", split in two because of Quicken's limit on split
+lines) put a negative amount in each budgeted category. The offset goes to a
+**Budget distributed** category, and the account itself nets to zero.
+Reports that exclude the account show actual spending; reports that include
+it show how far over or under budget each category is, for any period.
+Unspent budget carries forward. Distributions were twice a month (each
+paycheck) until retirement, and monthly from April 2026.
+
+Reports were usually viewed **all-time**, from the earliest transaction up to
+now. Other Budget distribution transactions ("Category Reallocation",
+"Redistribution", and ones named after a payee as a hint to why) adjust those
+all-time over/under numbers. Most move budget between categories; some add or
+remove budget overall by offsetting against Budget distributed. The "Zero
+Unused Category totals" transactions are the same kind of adjustment: they
+bring a category's all-time over/under to zero before the category is
+archived. Quicken has no hidden flag for categories, so archiving meant moving
+them under **Zeroed Income Categories** or **Zeroed Expense Categories**.
+
+This is envelope budgeting with rollover, and it fits how the household works
+better than a fixed amount per month. The new app keeps the mechanism but
+moves it **out of the financial books**, so real balances and spending
+reports never need to exclude anything.
+
+### Model (schema.sql, "Budget")
+
+- **Budget entries** (`budget_entries` + `budget_entry_lines`) form a separate
+  ledger. Each line is a category and an amount.
+- **Sign:** a line has the same sign as the actual splits it is compared
+  with (+41000 budgets $410 of Groceries; -500000 expects $5,000 of salary).
+  For every category, over/under = actual - budgeted. Quicken's Budget
+  distribution amounts have the opposite sign.
+- **Kinds:** `allocation` (the regular amounts) and `adjustment` (anything
+  else, with a memo saying why). An adjustment may move budget between
+  categories (its lines net to zero) or add or remove budget overall (they do
+  not); both are normal.
+- **Budget vs. actual for any range** comes from `v_budget_activity`: sum the
+  budgeted and actual columns over the range, per category. The all-time
+  view, from the first entry up to today, is each category's carried-over
+  balance and is the default.
+- **Archiving and budgets.** Archiving a category whose all-time over/under
+  is non-zero offers an adjustment that brings it to zero, which is what the
+  "Zero Unused Category totals" transactions did by hand.
+- **Budget schedules** (`budget_schedules` + `budget_schedule_lines`) are the
+  recurring template: the job the two Quicken scheduled transactions do now.
+  When one is due, the app creates an `allocation` entry from it (or reminds,
+  if `auto_enter` is off) and advances `next_due_date`. Generated entries are
+  ordinary records, so changing a schedule later does not change past
+  periods.
+- **Primary only.** Budget entries and schedules are created and run only on
+  the primary installation. Satellites get them with the full database
+  refresh; they are not in the JSON export.
+- A category with budget entries or schedule lines cannot be deleted
+  (`ON DELETE RESTRICT`). It can be archived, and its budget history stays in
+  reports.
+
+### Still to do
+
+- **QIF import conversion (proposed, not built).** Options name the budget
+  account, its offset category and the "archive" parents, so nothing is
+  hard-coded. For each transaction with a split in the budget account:
+  - **Only categories** (the usual case): becomes a budget entry. Each
+    category line becomes a budget line with the sign reversed; budget
+    account and offset-category lines are dropped. Payee and memo become the
+    entry memo. Distributions become `allocation` entries (the two halves of
+    one date combined), everything else `adjustment`.
+  - **Involves a real account:** stays a real transaction without the budget
+    account split. If that split was non-zero, the account was used as a
+    clearing account: merge with the category-only budget transaction of the
+    same date and opposite amount (the 1996–2004 stock donations, so the
+    charity expense stays real).
+  - **Only equity** (the budget account's opening balance): dropped.
+  - Children of the archive parents become archived top-level categories
+    (original path kept in `source_ref`); the parents are not created.
+  - The budget account and offset category are not created. Rollback also
+    deletes the batch's budget entries.
+  - **Check:** every real account balance is unchanged, and for every
+    category and any date range, actual - budgeted equals Quicken's total
+    with the budget account included.

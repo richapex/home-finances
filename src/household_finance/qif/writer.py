@@ -369,7 +369,8 @@ def rollback_batch(conn: sqlite3.Connection, batch_id: int, *, user_id: int | No
                 "SELECT EXISTS (SELECT 1 FROM splits WHERE account_id = :id)"
                 " OR EXISTS (SELECT 1 FROM accounts WHERE parent_id = :id)"
                 " OR EXISTS (SELECT 1 FROM scheduled_splits WHERE account_id = :id)"
-                " OR EXISTS (SELECT 1 FROM budget_lines WHERE account_id = :id)"
+                " OR EXISTS (SELECT 1 FROM budget_entry_lines WHERE account_id = :id)"
+                " OR EXISTS (SELECT 1 FROM budget_schedule_lines WHERE account_id = :id)"
                 " OR EXISTS (SELECT 1 FROM reconciliations WHERE account_id = :id)"
                 " OR EXISTS (SELECT 1 FROM payees WHERE default_account_id = :id)",
                 {"id": row["id"]}).fetchone()[0]
