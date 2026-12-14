@@ -8,7 +8,8 @@ and reports. It never connects to banks or cloud services.
 > ([src/household_finance/schema.sql](src/household_finance/schema.sql)) and
 > the QIF importer work from the command line. Implementation details agreed
 > during planning are in [docs/design-notes.md](docs/design-notes.md). The
-> web application has not been written yet.
+> web server starts and opens the browser, but the web UI itself has not been
+> written yet.
 
 ## Goals
 
@@ -95,11 +96,9 @@ record (marked as the primary) and the first user, both from the current
 Windows user and computer. Each connection turns on foreign keys and
 write-ahead logging.
 
-## Planned technology
+## Technology
 
-Not final yet:
-
-- Python back end using FastAPI
+- Python back end using FastAPI, served by uvicorn (installed by `pip install`)
 - Local web UI in the browser
 - SQLite through Python's built-in `sqlite3` module
 
@@ -115,16 +114,79 @@ src/household_finance/
   money.py         Cents <-> Decimal
   qif/             QIF parser, transfer matching, import plan, budget
                    conversion, database writer
+  web/             Local web server (localhost only) and the browser UI files
 tests/             pytest suite; fixtures are synthetic, never real data
+```
+
+## Installation
+
+These steps are for Windows. Run the commands in a Command Prompt or
+PowerShell window.
+
+1. **Install Python 3.12 or later** from
+   [python.org/downloads](https://www.python.org/downloads/). In the
+   installer, tick **Add python.exe to PATH**. Check it from a new window:
+
+   ```sh
+   python --version
+   ```
+
+2. **Install Git** from [git-scm.com](https://git-scm.com/downloads/win),
+   keeping the installer's default choices.
+
+3. **Download the program.** Choose a parent folder; the program goes in a
+   `home-finances` folder inside it. If the repository is private, Git asks
+   you to sign in to GitHub the first time.
+
+   ```sh
+   cd %USERPROFILE%\Documents
+   git clone https://github.com/richapex/home-finances
+   cd home-finances
+   ```
+
+   In PowerShell, use `cd $env:USERPROFILE\Documents` for the first line.
+
+4. **Create the program's Python environment and install it.** This
+   downloads FastAPI and uvicorn, so the computer needs an internet
+   connection this one time.
+
+   ```sh
+   python -m venv .venv
+   .venv\Scripts\python -m pip install -e .
+   ```
+
+5. **Start the program.** It listens on `127.0.0.1` on an unused port and
+   opens the default browser. Press Ctrl+C in the window to stop it.
+
+   ```sh
+   .venv\Scripts\python -m household_finance.web
+   ```
+
+   Add `--no-browser` to skip opening the browser, or `--port N` to use a
+   fixed port.
+
+### Updating
+
+From the `home-finances` folder, download the latest version and reinstall,
+which picks up any new required packages:
+
+```sh
+git pull
+.venv\Scripts\python -m pip install -e .
 ```
 
 ## Development
 
+Install the test tools as well, and run the tests:
+
 ```sh
-python -m venv .venv
 .venv\Scripts\python -m pip install -e ".[dev]"
 .venv\Scripts\python -m pytest
 ```
+
+JSON endpoints are under `/api`. Add `--api-docs` to list them and try them
+at `/docs`. That page loads its scripts from the internet, so it is off by
+default.
 
 ## Importing from Quicken
 
