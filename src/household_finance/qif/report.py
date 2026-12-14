@@ -79,6 +79,16 @@ def format_report(plan: ImportPlan, year: int | None = None,
     ob = balances.get("Opening Balances", (ZERO,))[0]
     out.append(f"Opening Balances (equity): {money(ob)}")
 
+    if plan.budget_summary:
+        out.append("")
+        out.append("BUDGET CONVERSION (actual - budgeted is unchanged for every category)")
+        out.extend(f"  {line}" for line in plan.budget_summary)
+        if plan.budget_review:
+            out.append("  To review:")
+            out.extend(f"    {r}" for r in plan.budget_review[:max_items])
+            if len(plan.budget_review) > max_items:
+                out.append(f"    ... {len(plan.budget_review) - max_items} more")
+
     if plan.renames:
         out.append("")
         out.append("RENAMED")

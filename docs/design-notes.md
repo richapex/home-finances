@@ -116,12 +116,43 @@ Data flows in two directions, by two different mechanisms:
 The full copy keeps satellites' accounts, payees, history and reconciled
 status current. It is a copy of the primary's SQLite file, made with SQLite's
 online backup (`db.backup`) so it is consistent even while the primary is
-running. The satellite's own `installations` row (its `is_this_installation`
-flag and identity) must survive the refresh: after copying, the app restores
-the flags so that the satellite's row, not the primary's, is marked as this
-installation. Before
-replacing its data, the satellite should warn if it holds transactions that
-have not been exported to the primary since they were last changed.
+running. Before replacing its data, the satellite should warn if it holds
+transactions that have not been exported to the primary since they were last
+changed.
+
+Creating a satellite works the same way: copy the primary's database file to
+another computer or another Windows user's profile and open it there.
+
+### Which installation am I?
+
+The `installations` table is copied along with everything else, so no row in
+it can be flagged "this is me". Instead:
+
+- When the app opens a database, it finds its own row by matching the
+  current Windows user name and computer name (case-insensitive).
+- If no row matches, the file has been copied somewhere new. The app adds a
+  row without prompting: a new UUID, `is_primary = 0`, and a name such as
+  "Rich on DEN-PC" (the user can rename it later).
+- An installation is the primary if its own row has `is_primary = 1`.
+- When the app creates a new, empty database, the current user and computer
+  become the primary.
+- The match is per database file. Two unrelated databases in the same Windows
+  account each have their own `installations` table and their own primary.
+  A copy of a database kept in the same Windows account, on the same
+  computer, matches the same row as the original, so it also considers
+  itself the primary.
+
+### Claiming the primary
+
+A setting, "Make this installation the primary", moves `is_primary` from the
+current primary's row to this installation's row in one database transaction,
+and writes an `audit_log` row. Use it after moving the books to a new
+computer or Windows account, or after renaming either one (a rename looks like
+a new installation).
+
+The claim changes only this copy of the database. The former primary's file
+still says it is the primary, so it should be refreshed from the new
+primary (it then becomes a satellite) or no longer used.
 
 ## 4. QIF import from Quicken for Windows
 
@@ -332,26 +363,51 @@ reports never need to exclude anything.
   (`ON DELETE RESTRICT`). It can be archived, and its budget history stays in
   reports.
 
-### Still to do
+### QIF import conversion (src/household_finance/qif/budget.py)
 
-- **QIF import conversion (proposed, not built).** Options name the budget
-  account, its offset category and the "archive" parents, so nothing is
-  hard-coded. For each transaction with a split in the budget account:
-  - **Only categories** (the usual case): becomes a budget entry. Each
-    category line becomes a budget line with the sign reversed; budget
-    account and offset-category lines are dropped. Payee and memo become the
-    entry memo. Distributions become `allocation` entries (the two halves of
-    one date combined), everything else `adjustment`.
-  - **Involves a real account:** stays a real transaction without the budget
-    account split. If that split was non-zero, the account was used as a
-    clearing account: merge with the category-only budget transaction of the
-    same date and opposite amount (the 1996–2004 stock donations, so the
-    charity expense stays real).
-  - **Only equity** (the budget account's opening balance): dropped.
-  - Children of the archive parents become archived top-level categories
-    (original path kept in `source_ref`); the parents are not created.
-  - The budget account and offset category are not created. Rollback also
-    deletes the batch's budget entries.
-  - **Check:** every real account balance is unchanged, and for every
-    category and any date range, actual - budgeted equals Quicken's total
-    with the budget account included.
+Turned on by command-line options that name the budget account, its offset
+category, the payee text that marks allocations and the "archive" parents,
+so nothing is hard-coded (commands in the README). It runs on the import
+plan, after transfer matching. For each transaction with a split in the
+budget account:
+
+- **Only categories** (the usual case): becomes a budget entry. Each category
+  split of amount `a` becomes a budget line of `-a`; budget account and
+  offset category splits are dropped. Payee and memo become the entry memo.
+  Allocation payees make `allocation` entries, with the two halves of one
+  date combined into one line per category; everything else is an
+  `adjustment`.
+- **Involves a real account, budget account split non-zero:** the account
+  was used as a clearing account. The transaction is merged with the
+  categories-only transaction of the same date and opposite budget account
+  amount, which stays real. These are the 1996–2004 stock donations
+  ("Value of ESPP Donation" + the church), so the donations are real charity
+  expenses. Quicken's actual-only reports left them out.
+- **Involves a real account, budget account split zero:** stays real without
+  that split. Each real-account split keeps the category split of exactly
+  opposite amount; the other category splits, if they net to zero, become a
+  budget adjustment. For the 2010–2013 "ESPP Donation" transactions the real
+  part is ESPP → ESPP Withdrawn, and the Church / CarSav pair becomes an
+  adjustment: the ESPP account was once meant to pay for a car, so donating
+  from it increased the CarSav budget. If the rest does not net to zero, all
+  category splits stay real and the report lists the transaction.
+- **Equity only** (the budget account's opening balance): dropped, which
+  changes Opening Balances by the same amount.
+- Categories under the archive parents become archived top-level categories
+  (the original QIF name stays in `source_ref`), and the parents go away.
+- The budget account and offset category are not created.
+- `--budget-schedule` creates a monthly budget schedule from the latest
+  allocation, due one month later (a month-end date stays a month-end date).
+- **Built-in check:** the conversion refuses to finish unless every real
+  account and every category's actual - budgeted, per date, equals the
+  totals before the conversion. The report lists merges, split-off
+  adjustments and dropped transactions under "To review".
+- Rollback deletes the batch's budget entries and schedule too.
+
+On the household data (2026-11-21): 1,609 budget account transactions became
+742 allocations and 111 adjustments; 6 clearing pairs were merged, 7 real
+transactions kept (4 with budget moves split off) and 1 opening balance
+dropped; 58 categories archived. Compared with an import without
+conversion, all real account balances match except Opening Balances
+(-$16,273.00, the dropped opening balance), and actual - budgeted matches
+for all 2,376 category-years.

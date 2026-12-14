@@ -17,6 +17,7 @@ import sys
 from pathlib import Path
 
 from .. import db
+from .budget import BudgetOptionError, BudgetOptions
 from .parser import read_qif_file
 from .plan import build_plan
 from .report import format_report
@@ -44,6 +45,38 @@ def _plan_options(p: argparse.ArgumentParser) -> None:
     p.add_argument("--account-name", metavar="NAME",
                    help="account name for a single-account file without an !Account "
                         "header (default: the file name)")
+    g = p.add_argument_group(
+        "budget conversion",
+        "turn a makeshift Quicken budget account into budget entries "
+        "(see docs/design-notes.md, Budgeting)")
+    g.add_argument("--budget-account", metavar="NAME",
+                   help="the account used for budgeting, e.g. 'Budget distribution'")
+    g.add_argument("--budget-offset", metavar="CATEGORY",
+                   help="the category that offsets budget amounts, e.g. "
+                        "'Budget distributed'")
+    g.add_argument("--allocation-payee", action="append", default=[], metavar="TEXT",
+                   help="payees containing TEXT are regular allocations (repeatable)")
+    g.add_argument("--archive-parent", action="append", default=[], metavar="CATEGORY",
+                   help="archive the categories under CATEGORY and move them to the top "
+                        "level (repeatable)")
+    g.add_argument("--budget-schedule", action="store_true",
+                   help="create a monthly budget schedule from the latest allocation")
+
+
+def _budget_options(args: argparse.Namespace) -> BudgetOptions | None:
+    if not args.budget_account:
+        if (args.budget_offset or args.allocation_payee or args.archive_parent
+                or args.budget_schedule):
+            raise BudgetOptionError("the budget conversion options need --budget-account")
+        return None
+    return BudgetOptions(args.budget_account, args.budget_offset,
+                         tuple(args.allocation_payee), tuple(args.archive_parent),
+                         args.budget_schedule)
+
+
+def _build_plan(args: argparse.Namespace):
+    return build_plan(read_qif_file(args.file, args.account_name), args.date_window,
+                      _budget_options(args))
 
 
 def _backup_if_needed(conn: sqlite3.Connection, db_path: str, label: str,
@@ -56,14 +89,14 @@ def _backup_if_needed(conn: sqlite3.Connection, db_path: str, label: str,
 
 
 def cmd_report(args: argparse.Namespace) -> int:
-    plan = build_plan(read_qif_file(args.file, args.account_name), args.date_window)
+    plan = _build_plan(args)
     sys.stdout.write(format_report(plan, year=args.year, register=args.register,
                                    max_items=args.max_items))
     return 0
 
 
 def cmd_import(args: argparse.Namespace) -> int:
-    plan = build_plan(read_qif_file(args.file, args.account_name), args.date_window)
+    plan = _build_plan(args)
     sys.stdout.write(format_report(plan, year=args.year, register=args.register,
                                    max_items=args.max_items))
     digest = file_sha256(args.file)
@@ -86,6 +119,9 @@ def cmd_import(args: argparse.Namespace) -> int:
     print(f"  accounts/categories created: {result.accounts_created}, "
           f"reused: {result.accounts_reused}")
     print(f"  payees created: {result.payees_created}   tags created: {result.tags_created}")
+    if result.budget_entries_inserted or result.budget_schedules_created:
+        print(f"  budget entries: {result.budget_entries_inserted}   "
+              f"budget schedules: {result.budget_schedules_created}")
     for path, n in sorted(result.archived_accounts_used.items()):
         print(f"  posted to archived account {path!r}: {n} split(s)")
     print(f"Undo with: python -m household_finance.qif rollback {result.batch_id} "
@@ -118,6 +154,8 @@ def cmd_rollback(args: argparse.Namespace) -> int:
     finally:
         conn.close()
     print(f"Rolled back batch {result.batch_id}: {result.transactions_deleted} transactions, "
+          f"{result.budget_entries_deleted} budget entries, "
+          f"{result.budget_schedules_deleted} budget schedules, "
           f"{result.accounts_deleted} accounts/categories, {result.payees_deleted} payees, "
           f"{result.tags_deleted} tags deleted")
     for item in result.kept:
@@ -158,7 +196,7 @@ def main(argv: list[str] | None = None) -> int:
     args = ap.parse_args(argv)
     try:
         return args.func(args)
-    except (FileNotFoundError, db.SchemaVersionError) as exc:
+    except (FileNotFoundError, db.SchemaVersionError, BudgetOptionError) as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 1
 

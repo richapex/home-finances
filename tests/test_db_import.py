@@ -55,6 +55,23 @@ def test_new_database_has_schema_and_seed(conn):
     assert names == {"Opening Balances": 1, "Uncategorized": 1}
 
 
+def test_scheduled_transaction_template_rules(conn):
+    def insert(**cols):
+        cols = {"uuid": uuid.uuid4().bytes, "name": "x", **cols}
+        conn.execute(f"INSERT INTO scheduled_transactions ({', '.join(cols)})"
+                     f" VALUES ({', '.join('?' * len(cols))})", tuple(cols.values()))
+
+    insert(is_template=1)  # a template needs no schedule
+    insert(frequency="monthly", next_due_date="2026-01-01")  # a schedule does
+    for bad in ({"is_template": 0},                                # schedule without one
+                {"is_template": 1, "frequency": "monthly"},        # template with one
+                {"is_template": 1, "next_due_date": "2026-01-01"},
+                {"is_template": 1, "auto_enter": 1},
+                {"is_template": 1, "days_in_advance": 3}):
+        with pytest.raises(sqlite3.IntegrityError):
+            insert(**bad)
+
+
 def test_reopen_and_refuse_foreign_files(tmp_path):
     path = tmp_path / "books.sqlite"
     db.connect(path).close()

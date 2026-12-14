@@ -1,10 +1,14 @@
 import sqlite3
 import uuid
+from datetime import date
+from decimal import Decimal
 
 import pytest
 
 from household_finance import db
 from household_finance.qif import build_plan, read_qif_file
+from household_finance.qif.__main__ import main
+from household_finance.qif.budget import BudgetOptionError, BudgetOptions, next_month
 from household_finance.qif.writer import import_plan, rollback_batch
 
 from test_db_import import FIXTURE
@@ -117,3 +121,114 @@ def test_rollback_keeps_categories_with_budget_entries(conn):
     groceries = conn.execute("SELECT id FROM accounts WHERE name = 'Groceries'").fetchone()[0]
     add_budget_entry(conn, "2026-03-31", "allocation", (groceries, 41000))
     assert "account 'Groceries'" in rollback_batch(conn, result.batch_id).kept
+
+
+# -- QIF budget conversion ---------------------------------------------------------
+
+BUDGET_FIXTURE = FIXTURE.parent / "budget.qif"
+OPTIONS = BudgetOptions("Budget", "Budget offset", ("Budget Distribution",), ("Retired",),
+                        monthly_schedule=True)
+D = Decimal
+
+
+@pytest.fixture(scope="module")
+def budget_plan():
+    return build_plan(read_qif_file(BUDGET_FIXTURE), budget=OPTIONS)
+
+
+def entry_lines(entry):
+    return {ln.account: ln.amount for ln in entry.lines}
+
+
+def test_budget_entries_from_budget_account(budget_plan):
+    entries = [(e.date, e.kind, e.memo, entry_lines(e)) for e in budget_plan.budget_entries]
+    assert entries == [
+        (date(2026, 1, 1), "adjustment", "Opening Categories", {"Old Hobby": D("100.00")}),
+        (date(2026, 1, 31), "allocation", "Budget Distribution 1; Budget Distribution 2",
+         {"Groceries": D("500.00"), "CarSav": D("200.00")}),
+        (date(2026, 2, 28), "allocation", "Budget Distribution 1; Budget Distribution 2",
+         {"Groceries": D("520.00"), "CarSav": D("200.00")}),
+        (date(2026, 3, 1), "adjustment", "Zero Unused Category totals",
+         {"Old Hobby": D("-100.00")}),
+        (date(2026, 3, 5), "adjustment", "Category Reallocation",
+         {"Groceries": D("-50.00"), "CarSav": D("50.00")}),
+        (date(2026, 3, 20), "adjustment", "Stock Donation",
+         {"Charity": D("-250.00"), "CarSav": D("250.00")}),
+    ]
+
+
+def test_real_transactions_through_budget_account(budget_plan):
+    real = {t.date: (t.payee, {s.account: s.amount for s in t.splits})
+            for t in budget_plan.transactions if t.date >= date(2026, 3, 1)}
+    # Clearing pair merged into one real donation; mixed one keeps its real part.
+    assert real == {
+        date(2026, 3, 10): ("Church", {"Stock": D("-300.00"), "Charity": D("300.00")}),
+        date(2026, 3, 20): ("Stock Donation", {"Stock": D("-400.00"), "Salary": D("400.00")}),
+    }
+    assert not any(s.account in ("Budget", "Budget offset")
+                   for t in budget_plan.transactions for s in t.splits)
+    assert len(budget_plan.budget_review) == 3  # dropped opening, merge, split-off
+
+
+def test_accounts_after_budget_conversion(budget_plan):
+    accounts = {a.path: a.archived for a in budget_plan.accounts.values()}
+    assert "Budget" not in accounts and "Budget offset" not in accounts
+    assert "Retired" not in accounts
+    assert accounts["Old Hobby"] is True
+    assert accounts["Groceries"] is False
+
+
+def test_budget_schedule_from_latest_allocation(budget_plan):
+    s = budget_plan.budget_schedule
+    assert (s.name, s.frequency, s.next_due_date) == ("Monthly budget", "monthly",
+                                                      date(2026, 3, 31))
+    assert entry_lines(s) == {"Groceries": D("520.00"), "CarSav": D("200.00")}
+    assert next_month(date(2026, 1, 31)) == date(2026, 2, 28)
+    assert next_month(date(2026, 1, 15)) == date(2026, 2, 15)
+    assert next_month(date(2026, 12, 31)) == date(2027, 1, 31)
+
+
+def test_bad_budget_options():
+    qif = read_qif_file(BUDGET_FIXTURE)
+    for opts in (BudgetOptions("Nope"), BudgetOptions("Groceries"),
+                 BudgetOptions("Budget", "Checking"),
+                 BudgetOptions("Budget", archive_parents=("Nope",))):
+        with pytest.raises(BudgetOptionError):
+            build_plan(qif, budget=opts)
+
+
+def test_budget_import_and_rollback(conn, budget_plan):
+    result = import_plan(conn, budget_plan, file_name="budget.qif")
+    assert (result.budget_entries_inserted, result.budget_schedules_created) == (6, 1)
+    all_time = {r[0]: (r[1], r[2]) for r in conn.execute(
+        "SELECT ap.path, SUM(budgeted), SUM(actual) FROM v_budget_activity v"
+        " JOIN v_account_paths ap ON ap.id = v.account_id GROUP BY ap.path")}
+    assert all_time["Groceries"] == (97000, 21000)
+    assert all_time["CarSav"] == (70000, 0)
+    assert all_time["Old Hobby"] == (0, 0)
+    archived = conn.execute("SELECT is_archived, parent_id FROM accounts"
+                            " WHERE name = 'Old Hobby'").fetchone()
+    assert tuple(archived) == (1, None)
+    sched = conn.execute("SELECT next_due_date, (SELECT SUM(amount) FROM"
+                         " budget_schedule_lines) FROM budget_schedules").fetchone()
+    assert tuple(sched) == ("2026-03-31", 72000)
+    assert conn.execute("SELECT count(*) FROM audit_log WHERE table_name IN"
+                        " ('budget_entries', 'budget_schedules')").fetchone()[0] == 7
+
+    rb = rollback_batch(conn, result.batch_id)
+    assert (rb.budget_entries_deleted, rb.budget_schedules_deleted) == (6, 1)
+    for table in ("budget_entries", "budget_entry_lines", "budget_schedules",
+                  "budget_schedule_lines", "transactions"):
+        assert conn.execute(f"SELECT count(*) FROM {table}").fetchone()[0] == 0
+    assert conn.execute("SELECT count(*) FROM accounts").fetchone()[0] == 2  # seed only
+
+
+def test_cli_budget_options(tmp_path, capsys):
+    args = ["report", str(BUDGET_FIXTURE), "--budget-account", "Budget",
+            "--budget-offset", "Budget offset", "--allocation-payee", "Budget Distribution",
+            "--archive-parent", "Retired", "--budget-schedule"]
+    assert main(args) == 0
+    out = capsys.readouterr().out
+    assert "BUDGET CONVERSION" in out and "allocation entries:          2" in out
+    assert main(["report", str(BUDGET_FIXTURE), "--archive-parent", "Retired"]) == 1
+    assert "need --budget-account" in capsys.readouterr().err

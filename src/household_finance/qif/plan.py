@@ -28,9 +28,13 @@ from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from datetime import date
 from decimal import Decimal
+from typing import TYPE_CHECKING
 
 from .parser import QifFile, QifTransaction
 from .values import name_key
+
+if TYPE_CHECKING:
+    from .budget import BudgetOptions
 
 OPENING_BALANCES = "Opening Balances"
 UNCATEGORIZED = "Uncategorized"
@@ -57,6 +61,7 @@ class PlannedAccount:
     tax_line: str | None = None
     source_ref: str | None = None  # original QIF name
     history_imported: bool = True  # False: no register in the file
+    archived: bool = False
 
     @property
     def name(self) -> str:
@@ -100,6 +105,34 @@ class PlannedTransaction:
 
 
 @dataclass
+class PlannedBudgetLine:
+    account: str  # category path
+    amount: Decimal  # same sign as the actual splits it is compared with
+    memo: str = ""
+
+
+@dataclass
+class PlannedBudgetEntry:
+    date: date
+    kind: str  # allocation | adjustment
+    memo: str
+    lines: list[PlannedBudgetLine]
+    source_refs: list[str]
+
+    @property
+    def source_ref(self) -> str:
+        return "; ".join(self.source_refs)[:MAX_SOURCE_REF]
+
+
+@dataclass
+class PlannedBudgetSchedule:
+    name: str
+    frequency: str
+    next_due_date: date
+    lines: list[PlannedBudgetLine]
+
+
+@dataclass
 class TransferIssue:
     status: str  # 'date_mismatch' | 'unmatched'
     account: str
@@ -125,6 +158,10 @@ class ImportPlan:
     register_transactions: int = 0
     skipped_investment: Counter[str] = field(default_factory=Counter)
     skipped_records: Counter[str] = field(default_factory=Counter)
+    budget_entries: list[PlannedBudgetEntry] = field(default_factory=list)
+    budget_schedule: PlannedBudgetSchedule | None = None
+    budget_summary: list[str] = field(default_factory=list)  # filled by convert_budget
+    budget_review: list[str] = field(default_factory=list)
 
     def account(self, path: str) -> PlannedAccount | None:
         return self.accounts.get(path_key(path))
@@ -164,8 +201,13 @@ def classify_account(qif_type: str, name: str) -> tuple[str, str]:
     return "asset", "other_asset"
 
 
-def build_plan(qif: QifFile, date_window_days: int = 7) -> ImportPlan:
-    return _Builder(qif, date_window_days).run()
+def build_plan(qif: QifFile, date_window_days: int = 7,
+               budget: "BudgetOptions | None" = None) -> ImportPlan:
+    plan = _Builder(qif, date_window_days).run()
+    if budget is not None:
+        from .budget import convert_budget
+        convert_budget(plan, budget)
+    return plan
 
 
 @dataclass

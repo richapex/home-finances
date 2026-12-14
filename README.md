@@ -53,8 +53,10 @@ The program can run on more than one computer without a shared server:
   same file twice is safe. Satellite accounts, payees, tags and users are mapped
   to local ones once, and the mapping is remembered for later imports.
 - Deletions are not propagated, and there is no general two-way merge.
-- A satellite is refreshed from the primary by copying the primary's database
-  file.
+- A satellite is created, and later refreshed, by copying the primary's
+  database file to another computer or Windows user. Each copy recognizes
+  itself by the Windows user and computer name, so no setup questions are
+  asked. A setting lets another installation claim the primary role.
 
 ## Data model
 
@@ -87,9 +89,11 @@ Useful views:
 
 The program creates the schema the first time it opens a new database file
 (see [src/household_finance/db.py](src/household_finance/db.py)), with the
-seed accounts `Opening Balances` (equity) and `Uncategorized` (expense). The
-app's first-run setup will create the local installation record and the first
-user. Each connection turns on foreign keys and write-ahead logging.
+seed accounts `Opening Balances` (equity) and `Uncategorized` (expense). On
+first run the app will also create, without prompting, the installation
+record (marked as the primary) and the first user, both from the current
+Windows user and computer. Each connection turns on foreign keys and
+write-ahead logging.
 
 ## Planned technology
 
@@ -106,10 +110,11 @@ docs/
   design-notes.md  Export/import format and rules, QIF import, performance, backups,
                    budgeting
 src/household_finance/
-  schema.sql       SQLite schema, version 2
+  schema.sql       SQLite schema, version 3
   db.py            Connections, schema creation, transactions, backups
   money.py         Cents <-> Decimal
-  qif/             QIF parser, transfer matching, import plan, database writer
+  qif/             QIF parser, transfer matching, import plan, budget
+                   conversion, database writer
 tests/             pytest suite; fixtures are synthetic, never real data
 ```
 
@@ -145,3 +150,20 @@ balance. Importing or rolling back a database that already holds
 transactions first writes a backup to a `backups` folder next to it. The
 same file cannot be imported twice unless its earlier batch was rolled back
 or `--allow-duplicate` is given.
+
+### Converting the Quicken budget account
+
+The household's Quicken file budgets with a makeshift "Budget distribution"
+account. These options turn it into budget entries and archive the
+categories kept under the "Zeroed" parents (details in
+[docs/design-notes.md](docs/design-notes.md), section 7). They work with both
+`report` and `import`:
+
+```sh
+.venv\Scripts\python -m household_finance.qif import export.qif --db scratch.sqlite ^
+  --budget-account "Budget distribution" --budget-offset "Budget distributed" ^
+  --allocation-payee "Budget Distribution" ^
+  --archive-parent "Zeroed Income Categories" ^
+  --archive-parent "Zeroed Expense Categories" ^
+  --budget-schedule
+```

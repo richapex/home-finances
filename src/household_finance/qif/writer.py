@@ -42,6 +42,8 @@ class ImportResult:
     accounts_reused: int = 0
     payees_created: int = 0
     tags_created: int = 0
+    budget_entries_inserted: int = 0
+    budget_schedules_created: int = 0
     archived_accounts_used: Counter[str] = field(default_factory=Counter)  # path -> splits
 
 
@@ -49,6 +51,8 @@ class ImportResult:
 class RollbackResult:
     batch_id: int
     transactions_deleted: int = 0
+    budget_entries_deleted: int = 0
+    budget_schedules_deleted: int = 0
     accounts_deleted: int = 0
     payees_deleted: int = 0
     tags_deleted: int = 0
@@ -175,6 +179,7 @@ class _Writer:
         self.load_names("payees", self.plan.payees, self.payee_ids)
         self.load_names("tags", list(self.plan.tags), self.tag_ids)
         self.write_transactions()
+        self.write_budget()
 
         unbalanced = self.conn.execute(
             "SELECT count(*) FROM v_unbalanced_transactions u"
@@ -185,6 +190,9 @@ class _Writer:
 
         notes = [f"{len(self.plan.transfer_issues)} transfer issue(s), "
                  f"{len(self.plan.warnings)} warning(s) in the import plan"]
+        if self.result.budget_entries_inserted or self.result.budget_schedules_created:
+            notes.append(f"{self.result.budget_entries_inserted} budget entries, "
+                         f"{self.result.budget_schedules_created} budget schedule(s)")
         if self.result.archived_accounts_used:
             notes.append("posted to archived accounts: " + ", ".join(
                 f"{p} ({n})" for p, n in sorted(self.result.archived_accounts_used.items())))
@@ -223,10 +231,12 @@ class _Writer:
         now = utc_now()
         cur = self.conn.execute(
             "INSERT INTO accounts (uuid, parent_id, name, name_key, kind, subtype, tax_line,"
-            " notes, source_ref, import_batch_id, created_by, created_at, updated_by,"
-            " updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            " is_archived, archived_at, notes, source_ref, import_batch_id, created_by,"
+            " created_at, updated_by, updated_at)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (acct_uuid, parent_id, acct.name, name_key(acct.name), acct.kind, acct.subtype,
-             acct.tax_line, acct.description or None, acct.source_ref, self.batch_id,
+             acct.tax_line, int(acct.archived), now if acct.archived else None,
+             acct.description or None, acct.source_ref, self.batch_id,
              self.user_id, now, self.user_id, now))
         self.audit("accounts", cur.lastrowid, acct_uuid,
                    _row_snapshot(self.conn, "accounts", cur.lastrowid) | {"path": acct.path})
@@ -292,6 +302,73 @@ class _Writer:
                        transaction_snapshot(self.conn, txn_id, paths))
             self.result.transactions_inserted += 1
 
+    def write_budget(self) -> None:
+        paths = account_path_map(self.conn)
+        for e in self.plan.budget_entries:
+            entry_uuid = new_uuid()
+            now = utc_now()
+            cur = self.conn.execute(
+                "INSERT INTO budget_entries (uuid, entry_date, kind, memo, import_batch_id,"
+                " source_ref, created_by, created_at, updated_by, updated_at)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (entry_uuid, e.date.isoformat(), e.kind, e.memo, self.batch_id,
+                 e.source_ref, self.user_id, now, self.user_id, now))
+            for order, ln in enumerate(e.lines):
+                self.conn.execute(
+                    "INSERT INTO budget_entry_lines (uuid, budget_entry_id, account_id,"
+                    " amount, memo, sort_order) VALUES (?, ?, ?, ?, ?, ?)",
+                    (new_uuid(), cur.lastrowid, self.account_ids[path_key(ln.account)],
+                     to_cents(ln.amount), ln.memo, order))
+            self.audit("budget_entries", cur.lastrowid, entry_uuid,
+                       budget_entry_snapshot(self.conn, cur.lastrowid, paths))
+            self.result.budget_entries_inserted += 1
+
+        s = self.plan.budget_schedule
+        if s is None:
+            return
+        sched_uuid = new_uuid()
+        now = utc_now()
+        cur = self.conn.execute(
+            "INSERT INTO budget_schedules (uuid, name, memo, frequency, next_due_date,"
+            " import_batch_id, created_by, created_at, updated_by, updated_at)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (sched_uuid, s.name, s.name, s.frequency, s.next_due_date.isoformat(),
+             self.batch_id, self.user_id, now, self.user_id, now))
+        for order, ln in enumerate(s.lines):
+            self.conn.execute(
+                "INSERT INTO budget_schedule_lines (budget_schedule_id, account_id, amount,"
+                " memo, sort_order) VALUES (?, ?, ?, ?, ?)",
+                (cur.lastrowid, self.account_ids[path_key(ln.account)],
+                 to_cents(ln.amount), ln.memo, order))
+        self.audit("budget_schedules", cur.lastrowid, sched_uuid,
+                   budget_schedule_snapshot(self.conn, cur.lastrowid, paths))
+        self.result.budget_schedules_created += 1
+
+
+def _budget_lines(conn: sqlite3.Connection, sql: str, parent_id: int,
+                  paths: dict[int, str]) -> list[dict]:
+    return [{"account_id": r["account_id"], "account": paths[r["account_id"]],
+             "amount": format_money(from_cents(r["amount"])), "memo": r["memo"]}
+            for r in conn.execute(sql, (parent_id,))]
+
+
+def budget_entry_snapshot(conn: sqlite3.Connection, entry_id: int,
+                          paths: dict[int, str]) -> dict:
+    snap = _row_snapshot(conn, "budget_entries", entry_id)
+    snap["lines"] = _budget_lines(
+        conn, "SELECT * FROM budget_entry_lines WHERE budget_entry_id = ?"
+              " ORDER BY sort_order, id", entry_id, paths)
+    return snap
+
+
+def budget_schedule_snapshot(conn: sqlite3.Connection, schedule_id: int,
+                             paths: dict[int, str]) -> dict:
+    snap = _row_snapshot(conn, "budget_schedules", schedule_id)
+    snap["lines"] = _budget_lines(
+        conn, "SELECT * FROM budget_schedule_lines WHERE budget_schedule_id = ?"
+              " ORDER BY sort_order, id", schedule_id, paths)
+    return snap
+
 
 # -- batches and rollback -----------------------------------------------------------
 
@@ -338,6 +415,18 @@ def rollback_batch(conn: sqlite3.Connection, batch_id: int, *, user_id: int | No
             audit_delete("transactions", txn_id, transaction_snapshot(conn, txn_id, paths))
         conn.execute("DELETE FROM transactions WHERE import_batch_id = ?", (batch_id,))
         result.transactions_deleted = len(txn_ids)
+
+        for table, snapshot in (("budget_entries", budget_entry_snapshot),
+                                ("budget_schedules", budget_schedule_snapshot)):
+            ids = [r[0] for r in conn.execute(
+                f"SELECT id FROM {table} WHERE import_batch_id = ? ORDER BY id", (batch_id,))]
+            for row_id in ids:
+                audit_delete(table, row_id, snapshot(conn, row_id, paths))
+            conn.execute(f"DELETE FROM {table} WHERE import_batch_id = ?", (batch_id,))
+            if table == "budget_entries":
+                result.budget_entries_deleted = len(ids)
+            else:
+                result.budget_schedules_deleted = len(ids)
 
         unused = {
             "tags": "NOT EXISTS (SELECT 1 FROM split_tags st WHERE st.tag_id = x.id)",

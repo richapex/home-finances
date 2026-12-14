@@ -1,5 +1,5 @@
 -- =============================================================================
--- Household Finance — SQLite schema, version 2
+-- Household Finance — SQLite schema, version 3
 -- Requires SQLite 3.37+ (STRICT tables). Applied by household_finance.db,
 -- which also sets the per-connection pragmas below.
 --
@@ -41,20 +41,28 @@ CREATE TABLE settings (
 ) STRICT;
 
 -- -----------------------------------------------------------------------------
--- Installations: this copy of the program plus every copy it has exchanged
--- data with. Exactly one row is flagged is_this_installation; at most one
--- row is flagged is_primary. The app creates the local row on first run.
+-- Installations: every copy of this database that has been used, one row per
+-- Windows user + computer. A satellite is made by copying the primary's
+-- database file, so this table travels with the copy and no row can say
+-- "this is me". Instead, when the app opens the database it finds its own
+-- row by matching the current Windows user and computer name. If there is
+-- no match, the file has been copied somewhere new, and the app adds a row
+-- (is_primary = 0, name generated from the user and computer). On the very
+-- first run of a new, empty database, that row is the primary.
+-- At most one row is_primary. "Claim primary" moves the flag to the current
+-- installation's row (see docs/design-notes.md).
 -- -----------------------------------------------------------------------------
 CREATE TABLE installations (
-  id                    INTEGER NOT NULL PRIMARY KEY,
-  uuid                  BLOB    NOT NULL UNIQUE CHECK (length(uuid) = 16),
-  name                  TEXT    NOT NULL,                 -- "Den PC", "Laptop"
-  is_primary            INTEGER NOT NULL DEFAULT 0 CHECK (is_primary IN (0, 1)),
-  is_this_installation  INTEGER NOT NULL DEFAULT 0 CHECK (is_this_installation IN (0, 1)),
-  created_at            TEXT    NOT NULL DEFAULT CURRENT_TIMESTAMP
+  id                INTEGER NOT NULL PRIMARY KEY,
+  uuid              BLOB    NOT NULL UNIQUE CHECK (length(uuid) = 16),
+  name              TEXT    NOT NULL,                  -- "Rich on DEN-PC"; editable
+  windows_username  TEXT    NOT NULL COLLATE NOCASE,
+  computer_name     TEXT    NOT NULL COLLATE NOCASE,
+  is_primary        INTEGER NOT NULL DEFAULT 0 CHECK (is_primary IN (0, 1)),
+  created_at        TEXT    NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  UNIQUE (windows_username, computer_name)
 ) STRICT;
 CREATE UNIQUE INDEX uq_installations_primary ON installations (is_primary) WHERE is_primary = 1;
-CREATE UNIQUE INDEX uq_installations_this ON installations (is_this_installation) WHERE is_this_installation = 1;
 
 -- -----------------------------------------------------------------------------
 -- Users: household members. No passwords. The default user is chosen by
@@ -244,6 +252,13 @@ CREATE INDEX ix_reconciliations_account ON reconciliations (account_id, statemen
 
 -- -----------------------------------------------------------------------------
 -- Scheduled (recurring) transactions and their split templates
+--
+-- A row with is_template = 1 is a saved transaction with no schedule (like a
+-- Quicken memorized transaction): the person picks it by name and the app
+-- fills a new transaction from its payee, memo and splits, which can then be
+-- edited before saving. A template has no frequency, due date, end or count,
+-- and is never auto-entered (CHECK below); it is never "due", so the
+-- scheduler skips it. is_active = 0 hides it from the template picker.
 -- -----------------------------------------------------------------------------
 CREATE TABLE scheduled_transactions (
   id               INTEGER NOT NULL PRIMARY KEY,
@@ -251,11 +266,12 @@ CREATE TABLE scheduled_transactions (
   name             TEXT    NOT NULL,
   payee_id         INTEGER NULL REFERENCES payees (id) ON DELETE SET NULL,
   memo             TEXT    NOT NULL DEFAULT '',
-  frequency        TEXT    NOT NULL
+  is_template      INTEGER NOT NULL DEFAULT 0 CHECK (is_template IN (0, 1)),
+  frequency        TEXT    NULL     -- NULL only for a template
                      CHECK (frequency IN ('once', 'daily', 'weekly', 'biweekly', 'semimonthly',
                                           'monthly', 'quarterly', 'semiannually', 'annually')),
   interval_count   INTEGER NOT NULL DEFAULT 1 CHECK (interval_count >= 1),   -- every N periods
-  next_due_date    TEXT    NOT NULL CHECK (next_due_date = date(next_due_date)),
+  next_due_date    TEXT    NULL CHECK (next_due_date = date(next_due_date)),  -- NULL only for a template
   end_date         TEXT    NULL CHECK (end_date IS NULL OR end_date = date(end_date)),
   remaining_count  INTEGER NULL CHECK (remaining_count IS NULL OR remaining_count >= 0),  -- NULL = no limit
   auto_enter       INTEGER NOT NULL DEFAULT 0 CHECK (auto_enter IN (0, 1)),
@@ -264,9 +280,17 @@ CREATE TABLE scheduled_transactions (
   created_by       INTEGER NULL REFERENCES users (id),
   created_at       TEXT    NOT NULL DEFAULT CURRENT_TIMESTAMP,
   updated_by       INTEGER NULL REFERENCES users (id),
-  updated_at       TEXT    NOT NULL DEFAULT CURRENT_TIMESTAMP
+  updated_at       TEXT    NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  CHECK (CASE WHEN is_template
+              THEN frequency IS NULL AND next_due_date IS NULL AND end_date IS NULL
+                   AND remaining_count IS NULL AND interval_count = 1
+                   AND auto_enter = 0 AND days_in_advance = 0
+              ELSE frequency IS NOT NULL AND next_due_date IS NOT NULL END)
 ) STRICT;
-CREATE INDEX ix_scheduled_transactions_due ON scheduled_transactions (is_active, next_due_date);
+CREATE INDEX ix_scheduled_transactions_due ON scheduled_transactions (is_active, next_due_date)
+  WHERE is_template = 0;
+CREATE INDEX ix_scheduled_transactions_templates ON scheduled_transactions (is_active, name)
+  WHERE is_template = 1;
 
 CREATE TABLE scheduled_splits (
   id                        INTEGER NOT NULL PRIMARY KEY,
@@ -291,8 +315,8 @@ CREATE TABLE transactions (
   memo                      TEXT    NOT NULL DEFAULT '',
   origin_installation_id    INTEGER NULL REFERENCES installations (id),           -- where it was first entered
   import_batch_id           INTEGER NULL REFERENCES import_batches (id) ON DELETE SET NULL,  -- set if it arrived by import
-  scheduled_transaction_id  INTEGER NULL REFERENCES scheduled_transactions (id) ON DELETE SET NULL,
-  source_ref                TEXT    NULL,   -- e.g. QIF account + record position
+  scheduled_transaction_id  INTEGER NULL REFERENCES scheduled_transactions (id) ON DELETE SET NULL,  -- schedule or template it came from
+  source_ref               TEXT    NULL,   -- e.g. QIF account + record position
   created_by                INTEGER NULL REFERENCES users (id),
   created_at                TEXT    NOT NULL DEFAULT CURRENT_TIMESTAMP,
   updated_by                INTEGER NULL REFERENCES users (id),
@@ -406,12 +430,14 @@ CREATE TABLE budget_schedules (
   end_date         TEXT    NULL CHECK (end_date IS NULL OR end_date = date(end_date)),
   auto_enter       INTEGER NOT NULL DEFAULT 1 CHECK (auto_enter IN (0, 1)),  -- 0 = remind instead
   is_active        INTEGER NOT NULL DEFAULT 1 CHECK (is_active IN (0, 1)),
+  import_batch_id  INTEGER NULL REFERENCES import_batches (id) ON DELETE SET NULL,
   created_by       INTEGER NULL REFERENCES users (id),
   created_at       TEXT    NOT NULL DEFAULT CURRENT_TIMESTAMP,
   updated_by       INTEGER NULL REFERENCES users (id),
   updated_at       TEXT    NOT NULL DEFAULT CURRENT_TIMESTAMP
 ) STRICT;
 CREATE INDEX ix_budget_schedules_due ON budget_schedules (is_active, next_due_date);
+CREATE INDEX ix_budget_schedules_import_batch ON budget_schedules (import_batch_id);
 
 CREATE TABLE budget_schedule_lines (
   id                  INTEGER NOT NULL PRIMARY KEY,
@@ -558,8 +584,8 @@ SELECT s.txn_date, s.account_id, 0, s.amount
 
 -- =============================================================================
 -- Seed data
--- (The local installations row and the first user are created by the app's
---  first-run setup, which asks for the installation name and primary/satellite.)
+-- (The installations row and the first user are created by the app when it
+--  first opens the database: no prompts; the first installation is primary.)
 -- System accounts have fixed UUIDs so every installation agrees on them.
 -- =============================================================================
 INSERT INTO accounts (uuid, name, name_key, kind, subtype, is_system, notes) VALUES
@@ -568,4 +594,4 @@ INSERT INTO accounts (uuid, name, name_key, kind, subtype, is_system, notes) VAL
   (X'5d0f6e2a8c4b4f1e9a3d7b6c1e2f0a02', 'Uncategorized', 'uncategorized',
    'expense', 'category', 1, 'Used for transactions entered or imported without a category.');
 
-PRAGMA user_version = 2;
+PRAGMA user_version = 3;

@@ -1,0 +1,144 @@
+!Option:AutoSwitch
+!Account
+NChecking
+TBank
+^
+NStock
+TOth A
+DNo register exported
+^
+NBudget
+TOth A
+DMakeshift budget account
+^
+!Clear:AutoSwitch
+!Type:Cat
+NGroceries
+E
+^
+NCarSav
+E
+^
+NCharity
+E
+^
+NSalary
+I
+^
+NBudget offset
+E
+^
+NRetired
+E
+^
+NRetired:Old Hobby
+E
+^
+!Account
+NChecking
+TBank
+^
+!Type:Bank
+D1/ 1'26
+T1,000.00
+CX
+POpening Balance
+L[Checking]
+^
+D1/ 5'26
+T-120.00
+PGrocer
+LGroceries
+^
+D1/15'26
+T2,000.00
+PEmployer
+LSalary
+^
+D2/10'26
+T-90.00
+PGrocer
+LGroceries
+^
+!Account
+NBudget
+TOth A
+^
+!Type:Oth A
+D1/ 1'26
+T-100.00
+POpening Balance
+L[Budget]
+^
+D1/ 1'26
+T100.00
+POpening Categories
+LRetired:Old Hobby
+^
+D1/31'26
+T500.00
+PBudget Distribution 1
+SGroceries
+$500.00
+^
+D1/31'26
+T-500.00
+PBudget Distribution 2
+SCarSav
+$200.00
+SBudget offset
+$-700.00
+^
+D2/28'26
+T520.00
+PBudget Distribution 1
+SGroceries
+$520.00
+^
+D2/28'26
+T-520.00
+PBudget Distribution 2
+SCarSav
+$200.00
+SBudget offset
+$-720.00
+^
+D3/ 1'26
+T0.00
+PZero Unused Category totals
+SRetired:Old Hobby
+$-100.00
+SBudget offset
+$100.00
+^
+D3/ 5'26
+T0.00
+PCategory Reallocation
+SGroceries
+$-50.00
+SCarSav
+$50.00
+^
+D3/10'26
+T300.00
+PValue of Stock Donation
+MEst. price
+L[Stock]
+^
+D3/10'26
+T-300.00
+PChurch
+LCharity
+^
+D3/20'26
+T0.00
+PStock Donation
+S[Stock]
+$400.00
+SSalary
+$-400.00
+SCharity
+$-250.00
+SCarSav
+$250.00
+^
