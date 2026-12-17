@@ -8,8 +8,9 @@ and reports. It never connects to banks or cloud services.
 > ([src/household_finance/schema.sql](src/household_finance/schema.sql)) and
 > the QIF importer work from the command line. Implementation details agreed
 > during planning are in [docs/design-notes.md](docs/design-notes.md). The
-> web server starts and opens the browser, but the web UI itself has not been
-> written yet.
+> web UI lists the accounts and shows each account's register, where
+> existing transactions can be edited. Entering new transactions, the split
+> editor, budgets and reports are not written yet.
 
 ## Goals
 
@@ -112,6 +113,9 @@ src/household_finance/
   schema.sql       SQLite schema, version 3
   db.py            Connections, schema creation, transactions, backups
   money.py         Cents <-> Decimal
+  audit.py         audit_log rows and transaction snapshots
+  identity.py      Which installation and user is running (created on first open)
+  ledger.py        Account list, registers and editing transactions
   qif/             QIF parser, transfer matching, import plan, budget
                    conversion, database writer
   web/             Local web server (localhost only) and the browser UI files
@@ -155,11 +159,12 @@ PowerShell window.
    .venv\Scripts\python -m pip install -e .
    ```
 
-5. **Start the program.** It listens on `127.0.0.1` on an unused port and
-   opens the default browser. Press Ctrl+C in the window to stop it.
+5. **Start the program.** Give it the database file; a new, empty one is
+   created if the file does not exist. It listens on `127.0.0.1` on an unused
+   port and opens the default browser. Press Ctrl+C in the window to stop it.
 
    ```sh
-   .venv\Scripts\python -m household_finance.web
+   .venv\Scripts\python -m household_finance.web --db home.sqlite
    ```
 
    Add `--no-browser` to skip opening the browser, or `--port N` to use a
@@ -174,6 +179,30 @@ which picks up any new required packages:
 git pull
 .venv\Scripts\python -m pip install -e .
 ```
+
+## Using the register
+
+The accounts are listed on the left, grouped by type, with their balances.
+Archived accounts are hidden unless **Show archived** is ticked. Click an
+account to see its register: two lines per transaction, like a checkbook,
+oldest at the top and the newest at the bottom. The latest 500 transactions
+are shown; a button at the top loads earlier ones.
+
+Click any value (date, number, payee, payment, deposit, category or memo) and
+type over it. **Enter** saves, **Tab** saves and moves to the next value, and
+**Escape** puts the old value back. Click the **Clr** column to mark a
+transaction cleared or not cleared. Dates can be typed as `M/D/YYYY`,
+`M/D/YY` or `M/D` (this year). Transfers show the other account in brackets,
+such as `[Visa]`. A new payee name is added to the payee list.
+
+Some values cannot be changed here:
+
+- A reconciled transaction (**R**) keeps its date, amount and category.
+- A split transaction (`--Split--`) keeps its amount and category until the
+  split editor is written. Hover over `--Split--` to see the splits.
+- A transaction cannot be moved to an archived category.
+
+Every change is recorded in the audit log with the user who made it.
 
 ## Development
 

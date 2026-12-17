@@ -1,0 +1,214 @@
+:root {
+  --bg: #f6f7f9;
+  --fg: #1d232b;
+  --muted: #5b6573;
+  --card: #ffffff;
+  --border: #d9dee5;
+  --stripe: #f1f4f8;
+  --accent: #2563c9;
+  --accent-bg: #e3ecfb;
+  --negative: #b42318;
+  --hover: #eef2f7;
+  --edit-bg: #fffbe6;
+  --sidebar-w: 19rem;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #15191e;
+    --fg: #e6e9ee;
+    --muted: #9aa4b1;
+    --card: #1e242b;
+    --border: #313943;
+    --stripe: #232a32;
+    --accent: #7aa7ff;
+    --accent-bg: #23314a;
+    --negative: #ff8a80;
+    --hover: #28303a;
+    --edit-bg: #2e2a17;
+  }
+}
+
+* { box-sizing: border-box; }
+html, body { height: 100%; }
+body {
+  margin: 0;
+  font-family: system-ui, "Segoe UI", sans-serif;
+  font-size: 14px;
+  background: var(--bg);
+  color: var(--fg);
+  display: flex;
+  flex-direction: column;
+}
+.num { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.neg { color: var(--negative); }
+.muted { color: var(--muted); }
+[hidden] { display: none !important; }
+
+/* ---- top bar ---- */
+.topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0.5rem 1rem;
+  background: var(--card);
+  border-bottom: 1px solid var(--border);
+}
+.topbar h1 { font-size: 1.1rem; margin: 0; }
+.session { color: var(--muted); font-size: 0.85rem; }
+
+.layout { flex: 1; display: flex; min-height: 0; }
+
+/* ---- sidebar ---- */
+.sidebar {
+  width: var(--sidebar-w);
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  background: var(--card);
+  border-right: 1px solid var(--border);
+}
+.account-list { flex: 1; overflow-y: auto; padding: 0.5rem 0; }
+.group { margin-bottom: 0.75rem; }
+.group-head {
+  display: flex;
+  justify-content: space-between;
+  padding: 0.25rem 1rem;
+  font-size: 0.75rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+}
+.account {
+  display: flex;
+  justify-content: space-between;
+  gap: 0.75rem;
+  width: 100%;
+  padding: 0.3rem 1rem 0.3rem 1.5rem;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.account:hover { background: var(--hover); }
+.account.selected { background: var(--accent-bg); color: var(--accent); font-weight: 600; }
+.account.archived .name { font-style: italic; color: var(--muted); }
+.account .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sidebar-footer {
+  border-top: 1px solid var(--border);
+  padding: 0.6rem 1rem;
+  display: grid;
+  gap: 0.4rem;
+}
+.networth { display: flex; justify-content: space-between; font-weight: 600; }
+.toggle { color: var(--muted); font-size: 0.85rem; cursor: pointer; }
+
+/* ---- main ---- */
+.main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.empty { margin: auto; color: var(--muted); }
+.register-view { flex: 1; display: flex; flex-direction: column; min-height: 0; }
+.register-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-end;
+  padding: 0.75rem 1rem;
+  border-bottom: 1px solid var(--border);
+  background: var(--card);
+}
+.register-head h2 { margin: 0; font-size: 1.25rem; }
+.totals { text-align: right; display: grid; gap: 0.15rem; }
+.big { font-size: 1.15rem; font-weight: 600; }
+
+.register-scroll { flex: 1; overflow: auto; background: var(--card); }
+.load-earlier { text-align: center; padding: 0.5rem; }
+.load-earlier button {
+  font: inherit;
+  padding: 0.3rem 0.8rem;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--bg);
+  color: inherit;
+  cursor: pointer;
+}
+
+/* ---- register (a two-line checkbook ledger) ---- */
+.register { width: 100%; border-collapse: collapse; table-layout: fixed; }
+.w-date { width: 7.5rem; }
+.w-num { width: 5rem; }
+.w-desc { width: auto; }
+.w-amt { width: 7.5rem; }
+.w-clr { width: 2.75rem; }
+.w-bal { width: 8.5rem; }
+
+.register thead th {
+  position: sticky;
+  background: var(--card);
+  z-index: 1;
+  text-align: left;
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--muted);
+  padding: 0.25rem 0.4rem;
+}
+.register thead tr:first-child th { top: 0; padding-top: 0.5rem; }
+.register thead tr.sub th { top: 1.85rem; border-bottom: 2px solid var(--border); font-weight: 500; }
+.register th.r, .register td.r { text-align: right; }
+.register th.c, .register td.c { text-align: center; }
+
+.register tbody.txn:nth-of-type(even) { background: var(--stripe); }
+.register tbody.txn { border-bottom: 1px solid var(--border); }
+.register tbody.txn.flash { animation: flash 1.2s ease-out; }
+@keyframes flash { from { background: var(--accent-bg); } }
+.register td { padding: 0 0.15rem; vertical-align: middle; }
+.register tr.l1 td { padding-top: 0.2rem; }
+.register tr.l2 td { padding-bottom: 0.2rem; font-size: 0.88rem; color: var(--muted); }
+
+/* A cell is one value of the transaction. Click it to type over it. */
+.cell {
+  display: block;
+  min-height: 1.6em;
+  line-height: 1.6em;
+  padding: 0 0.25rem;
+  border-radius: 3px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cell.editable { cursor: text; }
+.cell.editable:hover { background: var(--hover); outline: 1px solid var(--border); }
+.cell.locked { cursor: default; }
+.cell.split { font-style: italic; }
+.cell.clr { cursor: pointer; text-align: center; font-weight: 600; }
+.cell.clr.reconciled { cursor: default; }
+.cell.editing { padding: 0; overflow: visible; }
+.cell.saving { opacity: 0.5; }
+.cell input {
+  width: 100%;
+  font: inherit;
+  color: var(--fg);
+  line-height: 1.6em;
+  padding: 0 0.25rem;
+  border: 1px solid var(--accent);
+  border-radius: 3px;
+  background: var(--edit-bg);
+  outline: none;
+}
+.r .cell input { text-align: right; }
+.bal { padding-right: 0.65rem !important; }
+
+/* ---- messages ---- */
+.toast {
+  position: fixed;
+  left: 50%;
+  top: 3.25rem;  /* the newest rows are at the bottom, where the editing happens */
+  z-index: 10;
+  transform: translateX(-50%);
+  max-width: 36rem;
+  padding: 0.6rem 1rem;
+  border-radius: 6px;
+  background: var(--negative);
+  color: #fff;
+  box-shadow: 0 4px 16px rgb(0 0 0 / 0.25);
+}
