@@ -33,11 +33,21 @@ const state = {
   editor: null,        // the open editor: {id, field, input, cell, original}
   pendingFocus: null,  // {id, field} to open after the next render
   showArchived: localStorage.getItem("showArchived") === "1",
+  saves: new Set(),    // changes sent to the server and not yet answered
 };
 
 const $ = (id) => document.getElementById(id);
 
 // ---- helpers ------------------------------------------------------------------
+
+// Send a change, remembering it until the server answers, so Close can wait.
+function save(path, body) {
+  const request = api(path, { method: "PATCH", body: JSON.stringify(body) });
+  state.saves.add(request);
+  const forget = () => state.saves.delete(request);
+  request.then(forget, forget);
+  return request;
+}
 
 async function api(path, options = {}) {
   const resp = await fetch(path, {
@@ -358,10 +368,8 @@ async function commitEditor(step, fromBlur = false) {
   ed.cell.classList.add("saving");
   ed.input.readOnly = true;
   try {
-    await api(`/api/transactions/${ed.id}`, {
-      method: "PATCH",
-      body: JSON.stringify({ account_id: state.accountId, [ed.field]: value }),
-    });
+    await save(`/api/transactions/${ed.id}`,
+               { account_id: state.accountId, [ed.field]: value });
   } catch (err) {
     toast(err.message);
     ed.cell.classList.remove("saving");
@@ -387,12 +395,9 @@ async function toggleCleared(cell) {
   const row = rowById(id);
   if (row.cleared === "reconciled") return;
   try {
-    await api(`/api/transactions/${id}`, {
-      method: "PATCH",
-      body: JSON.stringify({
-        account_id: state.accountId,
-        cleared: row.cleared === "cleared" ? "uncleared" : "cleared",
-      }),
+    await save(`/api/transactions/${id}`, {
+      account_id: state.accountId,
+      cleared: row.cleared === "cleared" ? "uncleared" : "cleared",
     });
   } catch (err) {
     toast(err.message);
@@ -426,6 +431,29 @@ async function loadChoices() {
   $("category-list").innerHTML = options(choices.categories);
 }
 
+// ---- close --------------------------------------------------------------------
+
+// Save what is being typed, wait for changes still on their way, stop the
+// server, then close the window.
+async function closeApp() {
+  const btn = $("close-btn");
+  btn.disabled = true;
+  if (state.editor) await commitEditor(null, true);
+  await Promise.allSettled([...state.saves]);
+  try {
+    await api("/api/shutdown", { method: "POST", body: "{}" });
+  } catch (err) {
+    toast(`Could not stop the server: ${err.message}`);
+    btn.disabled = false;
+    return;
+  }
+  document.body.innerHTML =
+    '<div class="stopped">Household Finance has stopped. You can close this window.</div>';
+  // Browsers only let a page close a window that a script opened, or a tab
+  // with nothing else in its history; otherwise the message above stays.
+  window.close();
+}
+
 // ---- start --------------------------------------------------------------------
 
 function wireEvents() {
@@ -450,6 +478,8 @@ function wireEvents() {
     const cell = e.target.closest(".cell.editable");
     if (cell && !cell.classList.contains("editing")) openEditor(cell);
   });
+
+  $("close-btn").addEventListener("click", closeApp);
 
   $("load-earlier-btn").addEventListener("click", () => {
     const count = state.register.rows.length + PAGE;

@@ -13,7 +13,7 @@ import threading
 import webbrowser
 from importlib import resources
 from pathlib import Path
-from typing import Iterator
+from typing import Callable, Iterator
 
 import uvicorn
 from fastapi import Depends, FastAPI, HTTPException, Query, Request
@@ -65,6 +65,9 @@ def create_app(db_path: str | Path, api_docs: bool = False) -> FastAPI:
     # only our own names keeps those pages out. The port is not checked.
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=[HOST, "localhost"])
 
+    # Set by run() once the server exists; asks it to stop.
+    app.state.shutdown: Callable[[], None] | None = None
+
     @app.middleware("http")
     async def no_cache(request: Request, call_next):
         response = await call_next(request)
@@ -81,6 +84,19 @@ def create_app(db_path: str | Path, api_docs: bool = False) -> FastAPI:
     @app.get("/api/status")
     def status() -> dict[str, str]:
         return {"status": "ok"}
+
+    @app.post("/api/shutdown")
+    def shutdown(request: Request) -> dict[str, bool]:
+        # A page on another site can send a plain form POST here without the
+        # browser asking first. It cannot send application/json without a
+        # CORS preflight, which this server never approves.
+        content_type = request.headers.get("content-type", "")
+        if content_type.split(";")[0].strip().lower() != "application/json":
+            raise HTTPException(415, "Content-Type must be application/json")
+        if app.state.shutdown is None:
+            raise HTTPException(503, "This server cannot be stopped from the browser.")
+        app.state.shutdown()
+        return {"ok": True}
 
     @app.get("/api/session")
     def session() -> dict:
@@ -149,9 +165,18 @@ def run(db_path: str | Path, port: int = 0, open_browser: bool = True,
         # The socket is already listening, so the browser's request waits in
         # the queue until uvicorn starts accepting connections.
         threading.Thread(target=webbrowser.open, args=(url,), daemon=True).start()
-    config = uvicorn.Config(app, log_level="warning")
+    # On shutdown, requests already running are allowed to finish; connections
+    # still open after a few seconds are dropped.
+    config = uvicorn.Config(app, log_level="warning", timeout_graceful_shutdown=5)
+    server = uvicorn.Server(config)
+
+    def request_shutdown() -> None:
+        print("Close was chosen in the browser.")
+        server.should_exit = True
+
+    app.state.shutdown = request_shutdown
     try:
-        uvicorn.Server(config).run(sockets=[sock])
+        server.run(sockets=[sock])
     finally:
         sock.close()
     print("Stopped.")

@@ -108,3 +108,30 @@ def test_patch_that_breaks_a_rule_is_a_conflict(books, client):
     resp = client.patch(f"/api/transactions/{books.food}",
                         json={"account_id": books.visa, "memo": "x"})
     assert resp.status_code == 404
+
+
+def test_shutdown_calls_the_servers_stop_hook(db_path):
+    app = create_app(db_path)
+    calls = []
+    app.state.shutdown = lambda: calls.append(True)
+    client = TestClient(app, base_url=f"http://{HOST}:8123")
+    resp = client.post("/api/shutdown", json={})
+    assert resp.status_code == 200
+    assert resp.json() == {"ok": True}
+    assert calls == [True]
+
+
+def test_shutdown_refuses_a_plain_form_post(db_path):
+    # Another site's page can send this without a CORS preflight.
+    app = create_app(db_path)
+    calls = []
+    app.state.shutdown = lambda: calls.append(True)
+    client = TestClient(app, base_url=f"http://{HOST}:8123")
+    resp = client.post("/api/shutdown", data={"x": "1"})
+    assert resp.status_code == 415
+    assert calls == []
+
+
+def test_shutdown_without_a_running_server_is_503(client):
+    resp = client.post("/api/shutdown", json={})
+    assert resp.status_code == 503

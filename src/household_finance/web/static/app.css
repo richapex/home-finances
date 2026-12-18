@@ -55,6 +55,26 @@ body {
 }
 .topbar h1 { font-size: 1.1rem; margin: 0; }
 .session { color: var(--muted); font-size: 0.85rem; }
+.topbar-right { display: flex; align-items: center; gap: 1rem; }
+.close-btn {
+  font: inherit;
+  padding: 0.25rem 0.9rem;
+  color: var(--fg);
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  cursor: pointer;
+}
+.close-btn:hover { background: var(--hover); }
+.close-btn:disabled { cursor: default; opacity: 0.6; }
+.stopped {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--muted);
+  font-size: 1.1rem;
+}
 
 .layout { flex: 1; display: flex; min-height: 0; }
 
