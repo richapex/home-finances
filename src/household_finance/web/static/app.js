@@ -6,12 +6,14 @@
 
 const PAGE = 500;
 
-// Sidebar groups, in order, by account subtype.
+// Sidebar groups, in order. Within a group, accounts are listed by the order
+// of their subtype here, then in the server's order (sort_order, then name).
 const GROUPS = [
-  { title: "Banking", subtypes: ["checking", "savings", "cash"] },
-  { title: "Credit cards", subtypes: ["credit_card", "line_of_credit"] },
-  { title: "Other assets", subtypes: ["investment", "retirement", "property", "other_asset"] },
-  { title: "Loans and liabilities", subtypes: ["loan", "mortgage", "other_liability"] },
+  { title: "Assets",
+    subtypes: ["cash", "checking", "savings", "investment", "property", "retirement",
+               "other_asset"] },
+  { title: "Credit",
+    subtypes: ["credit_card", "line_of_credit", "loan", "mortgage", "other_liability"] },
 ];
 
 const SUBTYPE_NAMES = {
@@ -102,7 +104,9 @@ function renderAccounts() {
     (a) => state.showArchived || !a.is_archived || a.id === state.accountId);
   let html = "";
   for (const group of GROUPS) {
-    const members = visible.filter((a) => group.subtypes.includes(a.subtype));
+    const members = visible
+      .filter((a) => group.subtypes.includes(a.subtype))
+      .sort((a, b) => group.subtypes.indexOf(a.subtype) - group.subtypes.indexOf(b.subtype));
     if (!members.length) continue;
     const total = members.reduce((sum, a) => sum + shownBalance(a.kind, a.balance), 0);
     html += `<div class="group"><div class="group-head"><span>${group.title}</span>`
