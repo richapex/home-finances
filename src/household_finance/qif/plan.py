@@ -28,7 +28,7 @@ from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from datetime import date
 from decimal import Decimal
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Iterable
 
 from .parser import QifFile, QifTransaction
 from .values import name_key
@@ -201,9 +201,16 @@ def classify_account(qif_type: str, name: str) -> tuple[str, str]:
     return "asset", "other_asset"
 
 
+class ArchivedAccountsError(ValueError):
+    """The archived-accounts list names an account that is not in the QIF file."""
+
+
 def build_plan(qif: QifFile, date_window_days: int = 7,
-               budget: "BudgetOptions | None" = None) -> ImportPlan:
-    plan = _Builder(qif, date_window_days).run()
+               budget: "BudgetOptions | None" = None,
+               archived_accounts: Iterable[str] = ()) -> ImportPlan:
+    """archived_accounts: QIF account names to import as archived (Quicken's
+    QIF export does not say which accounts are hidden)."""
+    plan = _Builder(qif, date_window_days, archived_accounts).run()
     if budget is not None:
         from .budget import convert_budget
         convert_budget(plan, budget)
@@ -222,9 +229,11 @@ class _Line:
 
 
 class _Builder:
-    def __init__(self, qif: QifFile, date_window_days: int) -> None:
+    def __init__(self, qif: QifFile, date_window_days: int,
+                 archived_accounts: Iterable[str] = ()) -> None:
         self.qif = qif
         self.window = date_window_days
+        self.archived_accounts = [n.strip() for n in archived_accounts if n.strip()]
         self.plan = ImportPlan(
             register_transactions=len(qif.transactions),
             skipped_investment=Counter(qif.skipped_investment),
@@ -256,6 +265,7 @@ class _Builder:
         self.add_account(PlannedAccount(OPENING_BALANCES, "equity", "equity", "system"))
         self.add_account(PlannedAccount(UNCATEGORIZED, "expense", "category", "system"))
         self.build_accounts()
+        self.archive_accounts()
         self.build_categories()
         self.build_tags()
         self.build_transactions()
@@ -279,6 +289,15 @@ class _Builder:
                     self.warn(f"account {ln.ref.name!r} is a transfer target but is "
                               f"not in the file (first used at {t.source_ref}); "
                               "created as an other asset")
+
+    def archive_accounts(self) -> None:
+        missing = [n for n in self.archived_accounts if self.qif.account(n) is None]
+        if missing:
+            raise ArchivedAccountsError(
+                "archived accounts not in the QIF file's account list: "
+                + ", ".join(repr(n) for n in missing))
+        for n in self.archived_accounts:
+            self.plan.account(self.account_paths[name_key(n)]).archived = True
 
     def add_real_account(self, qif_name: str, qif_type: str, description: str,
                          origin: str, history: bool) -> None:

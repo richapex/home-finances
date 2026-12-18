@@ -242,6 +242,24 @@ transactions first writes a backup to a `backups` folder next to it. The
 same file cannot be imported twice unless its earlier batch was rolled back
 or `--allow-duplicate` is given.
 
+### Hidden accounts
+
+A QIF export does not say which accounts are hidden (or closed) in Quicken.
+To import them as archived, list them in a text file next to the QIF file
+with the same name and the extension `.archived-accounts`. For
+`export.qif`, that is `export.archived-accounts`. Write one account name
+per line, spelled as in Quicken (case does not matter, and blank lines are
+ignored):
+
+```text
+Chase
+HSBC Savings
+old - Discover Bank
+```
+
+If a name is not an account in the QIF file, `report` and `import` stop and
+write nothing. An account that is already in the database is not changed.
+
 ### Converting the Quicken budget account
 
 The household's Quicken file budgets with a makeshift "Budget distribution"

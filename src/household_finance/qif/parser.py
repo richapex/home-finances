@@ -151,6 +151,23 @@ def read_qif_file(path: str | Path, default_account: str | None = None) -> QifFi
     return parse_qif(decode_qif(path.read_bytes()), default_account or path.stem)
 
 
+ARCHIVED_ACCOUNTS_SUFFIX = ".archived-accounts"
+
+
+def archived_accounts_path(qif_path: str | Path) -> Path:
+    """HOME.QIF -> HOME.archived-accounts, in the same folder."""
+    return Path(qif_path).with_suffix(ARCHIVED_ACCOUNTS_SUFFIX)
+
+
+def read_archived_accounts(qif_path: str | Path) -> list[str]:
+    """Names of the accounts hidden in Quicken, one per line, from the file
+    next to the QIF file. Blank lines are ignored; no file means none."""
+    path = archived_accounts_path(qif_path)
+    if not path.exists():
+        return []
+    return [ln.strip() for ln in decode_qif(path.read_bytes()).splitlines() if ln.strip()]
+
+
 def parse_qif(text: str, default_account: str = "Imported Account") -> QifFile:
     return _Parser(default_account).run(text)
 

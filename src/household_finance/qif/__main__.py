@@ -7,6 +7,11 @@
 
 `report` writes nothing. `import` prints the same report, backs up the
 database (when it already holds data) and imports the file as one batch.
+
+Quicken's QIF export does not say which accounts are hidden. List them, one
+name per line, in a file next to the QIF file with the extension
+.archived-accounts (HOME.QIF -> HOME.archived-accounts); they are imported as
+archived. A name that is not in the QIF file's account list stops the command.
 """
 
 from __future__ import annotations
@@ -18,8 +23,8 @@ from pathlib import Path
 
 from .. import db
 from .budget import BudgetOptionError, BudgetOptions
-from .parser import read_qif_file
-from .plan import build_plan
+from .parser import read_archived_accounts, read_qif_file
+from .plan import ArchivedAccountsError, build_plan
 from .report import format_report
 from .writer import (
     DuplicateImport,
@@ -76,7 +81,7 @@ def _budget_options(args: argparse.Namespace) -> BudgetOptions | None:
 
 def _build_plan(args: argparse.Namespace):
     return build_plan(read_qif_file(args.file, args.account_name), args.date_window,
-                      _budget_options(args))
+                      _budget_options(args), read_archived_accounts(args.file))
 
 
 def _backup_if_needed(conn: sqlite3.Connection, db_path: str, label: str,
@@ -196,7 +201,8 @@ def main(argv: list[str] | None = None) -> int:
     args = ap.parse_args(argv)
     try:
         return args.func(args)
-    except (FileNotFoundError, db.SchemaVersionError, BudgetOptionError) as exc:
+    except (FileNotFoundError, db.SchemaVersionError, BudgetOptionError,
+            ArchivedAccountsError) as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 1
 

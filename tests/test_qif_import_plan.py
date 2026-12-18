@@ -7,6 +7,7 @@ import pytest
 from household_finance.qif import build_plan, parse_qif, read_qif_file
 from household_finance.qif.__main__ import main
 from household_finance.qif.parser import decode_qif
+from household_finance.qif.plan import ArchivedAccountsError
 from household_finance.qif.report import account_balances
 
 FIXTURE = Path(__file__).parent / "fixtures" / "sample.qif"
@@ -174,3 +175,16 @@ def test_cli_report(capsys):
     assert "TRANSFERS TO REVIEW" in out
     assert "CATEGORY TOTALS 2026" in out
     assert "REGISTER: Checking" in out
+
+
+def test_archived_accounts():
+    qif = read_qif_file(FIXTURE)
+    plan = build_plan(qif, archived_accounts=["checking", " Visa "])
+    archived = {a.path for a in plan.accounts.values() if a.archived}
+    assert archived == {"Checking", "Visa"}
+    assert not build_plan(qif).account("Checking").archived
+
+
+def test_archived_account_must_be_in_the_file():
+    with pytest.raises(ArchivedAccountsError, match="'Groceries'"):
+        build_plan(read_qif_file(FIXTURE), archived_accounts=["Groceries"])  # a category

@@ -269,3 +269,38 @@ def test_cli_import_batches_rollback(tmp_path, capsys):
     assert count(c, "transactions") == 0
     c.close()
     assert file_sha256(qif) == file_sha256(FIXTURE)
+
+
+def test_cli_archives_accounts_listed_next_to_the_qif_file(tmp_path, capsys):
+    qif = tmp_path / "export.qif"
+    qif.write_bytes(FIXTURE.read_bytes())
+    (tmp_path / "export.archived-accounts").write_text("Savings\n\n  visa  \n",
+                                                       encoding="utf-8")
+    books = tmp_path / "books.sqlite"
+
+    assert main(["import", str(qif), "--db", str(books)]) == 0
+    assert "archived" in capsys.readouterr().out
+    conn = db.connect(str(books), create=False)
+    try:
+        rows = dict(conn.execute("SELECT name, is_archived FROM accounts"
+                                 " WHERE name IN ('Checking', 'Savings', 'Visa')"))
+        stamped = conn.execute("SELECT count(*) FROM accounts WHERE is_archived = 1"
+                               " AND archived_at IS NOT NULL").fetchone()[0]
+    finally:
+        conn.close()
+    assert rows == {"Checking": 0, "Savings": 1, "Visa": 1}
+    assert stamped == 2
+
+
+def test_cli_refuses_unknown_archived_account(tmp_path, capsys):
+    qif = tmp_path / "export.qif"
+    qif.write_bytes(FIXTURE.read_bytes())
+    (tmp_path / "export.archived-accounts").write_text("Savings\nNo Such Bank\n",
+                                                       encoding="utf-8")
+    books = tmp_path / "books.sqlite"
+
+    assert main(["import", str(qif), "--db", str(books)]) == 1
+    err = capsys.readouterr().err
+    assert "'No Such Bank'" in err and "Savings" not in err
+    assert not books.exists()
+    assert main(["report", str(qif)]) == 1

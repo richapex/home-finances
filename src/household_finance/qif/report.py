@@ -71,7 +71,10 @@ def format_report(plan: ImportPlan, year: int | None = None,
     rows = []
     for a in real:
         bal, clr, rec = balances[a.path]
-        note = "" if a.history_imported else "no register in file: transfers only"
+        notes = [] if a.history_imported else ["no register in file: transfers only"]
+        if a.archived:
+            notes.insert(0, "archived")
+        note = "; ".join(notes)
         rows.append([a.path, f"{a.kind}/{a.subtype}", money(bal), money(clr),
                      money(rec), note])
     out.extend(_table(["Account", "Type", "Balance", "Cleared", "Reconciled", ""],
