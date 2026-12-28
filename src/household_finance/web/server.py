@@ -128,6 +128,10 @@ def create_app(db_path: str | Path, api_docs: bool = False) -> FastAPI:
     The database is created if the file does not exist. Each request opens
     its own connection; SQLite connections are not shared between threads.
 
+    On the primary installation, budget schedules that have come due since
+    the program last ran make their allocation entries here, once per start;
+    the first /api/session call reports what was added.
+
     The interactive API pages (/docs, /redoc) load their scripts from a public
     CDN, so they are off unless asked for.
     """
@@ -135,6 +139,7 @@ def create_app(db_path: str | Path, api_docs: bool = False) -> FastAPI:
     conn = db.connect(db_path)
     try:
         ident = identity.establish(conn)
+        budget_added = budget.run_due_schedules(conn, ident)
     finally:
         conn.close()
 
@@ -179,8 +184,11 @@ def create_app(db_path: str | Path, api_docs: bool = False) -> FastAPI:
 
     @app.get("/api/session")
     def session() -> dict:
+        # The budget entries made at start are news once, not on every reload.
+        added = budget_added[:]
+        budget_added.clear()
         return {"database": db_path.name, "user": ident.user_name,
-                "is_primary": ident.is_primary}
+                "is_primary": ident.is_primary, "budget_added": added}
 
     @app.get("/api/accounts")
     def accounts(conn: sqlite3.Connection = Depends(get_conn)) -> list[dict]:

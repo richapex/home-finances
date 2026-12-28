@@ -1067,6 +1067,11 @@ async function start() {
       session.is_primary ? "primary" : "satellite",
     ].join(" · ");
     state.isPrimary = session.is_primary;
+    const added = session.budget_added.filter((a) => a.entry_id !== null);
+    if (added.length) {
+      const what = added.map((a) => `${a.schedule}, ${formatDate(a.date)}`).join("; ");
+      toast(`Budget allocations added: ${what}.`, "info");
+    }
     loadChoices().catch((err) => toast(err.message));
     const saved = Number(localStorage.getItem("accountId"));
     if (localStorage.getItem("view") === "budget") await showBudget();

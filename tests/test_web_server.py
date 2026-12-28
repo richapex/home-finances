@@ -282,3 +282,24 @@ def test_split_editor_api(books, client):
                            {"category": "Auto", "payment": "5", "memo": "oil"}]})
     assert resp.status_code == 201
     assert books.splits(resp.json()["id"])[books.checking] == (-1500, "uncleared")
+
+
+def test_due_budget_schedules_run_when_the_program_starts(db_path, monkeypatch):
+    from household_finance import budget, identity
+    from household_finance.budget import SCHEDULE, LineChange, ScheduleChange
+    conn = db.connect(db_path)
+    b = Books(conn)
+    s = budget.create_schedule(conn, ScheduleChange(name="Monthly budget",
+                                                    next_due_date="1/31/2026"), b.ident)["id"]
+    budget.add_line(conn, SCHEDULE, s, LineChange("Groceries", "410", ""), b.ident)
+    conn.close()
+    # Start as the primary installation Books made.
+    monkeypatch.setattr(identity, "windows_user", lambda: "rich")
+    monkeypatch.setattr(identity, "computer_name", lambda: "DEN-PC")
+    client = TestClient(create_app(db_path), base_url=f"http://{HOST}:8123")
+    added = client.get("/api/session").json()["budget_added"]
+    assert added and added[0] == {"schedule": "Monthly budget", "date": "2026-01-31",
+                                  "entry_id": added[0]["entry_id"], "skipped": []}
+    assert client.get("/api/budget/entries").json()["total"] == len(added)
+    # Reported once, not on every reload.
+    assert client.get("/api/session").json()["budget_added"] == []

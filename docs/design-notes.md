@@ -383,7 +383,18 @@ reports never need to exclude anything.
   repeated categories added together), Delete. A schedule's frequency, end
   date, auto-enter and active flag are in its Settings dialog.
 - Nothing can be changed on a satellite; the server refuses it too.
-- Running due schedules (making their entries) is not written yet.
+- **Running schedules** (`budget.run_due_schedules`): each time the program
+  starts on the primary, every active, auto-entered schedule whose next due
+  date is today or earlier makes its `allocation` entries, one per due date
+  missed, each dated on its due date, and its next due date moves past today.
+  So a monthly schedule due on month-ends adds that month's allocation the
+  first time the program is opened on or after the last day of the month.
+  Lines on archived categories are left out (no entry if none is left). A
+  schedule past its end date, or a "once" schedule that has run, becomes
+  inactive. Schedules with auto-enter off stay due; reminders are not written
+  yet. Monthly-type steps keep a month-end date at month-end; semimonthly runs
+  on the 15th and the last day. The audit context is `scheduler`, and the
+  first page load after start shows a notice of what was added.
 
 ### QIF import conversion (src/household_finance/qif/budget.py)
 

@@ -200,3 +200,114 @@ def test_new_schedule_needs_name_and_date(books):
         budget.create_schedule(b.conn, ScheduleChange(name="x"), b.ident)
     with pytest.raises(LedgerError, match="name"):
         budget.create_schedule(b.conn, ScheduleChange(next_due_date="1/1/2027"), b.ident)
+
+
+# -- running schedules -----------------------------------------------------------
+
+from datetime import date
+
+from household_finance.identity import Identity
+
+
+def monthly(b, due="1/31/2026", **kw):
+    s = budget.create_schedule(b.conn, ScheduleChange(name="Monthly budget", memo="Budget",
+                                                      next_due_date=due, **kw), b.ident)["id"]
+    budget.add_line(b.conn, SCHEDULE, s, LineChange("Groceries", "410", "food"), b.ident)
+    budget.add_line(b.conn, SCHEDULE, s, LineChange("Salary", "5000", ""), b.ident)
+    return s
+
+
+def schedule_row(b, s):
+    return b.conn.execute("SELECT next_due_date, is_active FROM budget_schedules WHERE id = ?",
+                          (s,)).fetchone()
+
+
+@pytest.mark.parametrize("start, freq, n, expected", [
+    ("2026-01-31", "monthly", 1, ["2026-02-28", "2026-03-31", "2026-04-30"]),
+    ("2026-01-30", "monthly", 1, ["2026-02-28", "2026-03-31", "2026-04-30"]),
+    ("2026-01-15", "monthly", 1, ["2026-02-15", "2026-03-15", "2026-04-15"]),
+    ("2026-11-30", "quarterly", 1, ["2027-02-28", "2027-05-31", "2027-08-31"]),
+    ("2026-01-31", "monthly", 2, ["2026-03-31", "2026-05-31", "2026-07-31"]),
+    ("2026-02-10", "semimonthly", 1, ["2026-02-15", "2026-02-28", "2026-03-15"]),
+    ("2026-01-01", "biweekly", 1, ["2026-01-15", "2026-01-29", "2026-02-12"]),
+    ("2024-02-29", "annually", 1, ["2025-02-28", "2026-02-28", "2027-02-28"]),
+])
+def test_next_due(start, freq, n, expected):
+    d, got = date.fromisoformat(start), []
+    for _ in expected:
+        d = budget.next_due(d, freq, n)
+        got.append(d.isoformat())
+    assert got == expected
+    assert budget.next_due(d, "once") is None
+
+
+def test_due_schedule_makes_entries_for_each_missed_month(books):
+    b = books
+    s = monthly(b)
+    # Opened Apr 29: Jan 31, Feb 28 and Mar 31 have come due; Apr 30 has not.
+    made = budget.run_due_schedules(b.conn, b.ident, date(2026, 4, 29))
+    assert [m["date"] for m in made] == ["2026-01-31", "2026-02-28", "2026-03-31"]
+    assert tuple(schedule_row(b, s)) == ("2026-04-30", 1)
+    rows = budget.list_entries(b.conn)["rows"]
+    assert [(r["date"], r["kind"], r["memo"], r["schedule"]) for r in rows] == [
+        (d, "allocation", "Budget", "Monthly budget")
+        for d in ("2026-01-31", "2026-02-28", "2026-03-31")]
+    assert stored_lines(b.conn, rows[0]["id"]) == [(b.groceries, 41000, "food"),
+                                                   (b.salary, -500000, "")]
+    # Opened again the same day: nothing more.
+    assert budget.run_due_schedules(b.conn, b.ident, date(2026, 4, 29)) == []
+    # Opened on the last day of the month: that month's entry is made.
+    made = budget.run_due_schedules(b.conn, b.ident, date(2026, 4, 30))
+    assert [m["date"] for m in made] == ["2026-04-30"]
+    assert schedule_row(b, s)[0] == "2026-05-31"
+    ctx = b.conn.execute("SELECT DISTINCT context FROM audit_log"
+                         " WHERE table_name = 'budget_entries'").fetchall()
+    assert [r[0] for r in ctx] == ["scheduler"]
+    old, new = (json.loads(v) for v in audit_rows(b.conn, "budget_schedules")[-1][1:])
+    assert (old["next_due_date"], new["next_due_date"]) == ("2026-04-30", "2026-05-31")
+
+
+def test_schedules_not_run(books):
+    b = books
+    inactive = monthly(b, is_active=False)
+    manual = budget.create_schedule(b.conn, ScheduleChange(
+        name="Remind", next_due_date="1/31/2026", auto_enter=False), b.ident)["id"]
+    budget.add_line(b.conn, SCHEDULE, manual, LineChange("Auto", "10", ""), b.ident)
+    assert budget.run_due_schedules(b.conn, b.ident, date(2026, 6, 1)) == []
+    assert schedule_row(b, inactive)[0] == "2026-01-31"
+    assert schedule_row(b, manual)[0] == "2026-01-31"
+    # Satellites never run schedules.
+    s = monthly(b)
+    satellite = Identity(b.ident.installation_id, False, b.ident.user_id, b.ident.user_name)
+    assert budget.run_due_schedules(b.conn, satellite, date(2026, 6, 1)) == []
+    assert schedule_row(b, s)[0] == "2026-01-31"
+
+
+def test_end_date_and_once(books):
+    b = books
+    s = monthly(b, end_date="3/15/2026")
+    once = budget.create_schedule(b.conn, ScheduleChange(
+        name="Bonus", next_due_date="2/1/2026", frequency="once"), b.ident)["id"]
+    budget.add_line(b.conn, SCHEDULE, once, LineChange("Auto", "10", ""), b.ident)
+    made = budget.run_due_schedules(b.conn, b.ident, date(2026, 6, 1))
+    assert sorted((m["schedule"], m["date"]) for m in made) == [
+        ("Bonus", "2026-02-01"), ("Monthly budget", "2026-01-31"),
+        ("Monthly budget", "2026-02-28")]
+    assert tuple(schedule_row(b, s)) == ("2026-03-31", 0)
+    assert tuple(schedule_row(b, once)) == ("2026-02-01", 0)
+    assert budget.run_due_schedules(b.conn, b.ident, date(2026, 7, 1)) == []
+
+
+def test_archived_category_lines_are_left_out(books):
+    b = books
+    s = monthly(b)
+    b.conn.execute("UPDATE accounts SET is_archived = 1, archived_at = CURRENT_TIMESTAMP WHERE id = ?", (b.groceries,))
+    made = budget.run_due_schedules(b.conn, b.ident, date(2026, 1, 31))
+    assert made[0]["skipped"] == ["Groceries"]
+    assert stored_lines(b.conn, made[0]["entry_id"]) == [(b.salary, -500000, "")]
+    # Nothing left to allocate: no entry, but the schedule still moves on.
+    b.conn.execute("UPDATE accounts SET is_archived = 1, archived_at = CURRENT_TIMESTAMP WHERE id = ?", (b.salary,))
+    made = budget.run_due_schedules(b.conn, b.ident, date(2026, 2, 28))
+    assert made[0]["entry_id"] is None
+    assert schedule_row(b, s)[0] == "2026-03-31"
+    assert budget.list_entries(b.conn)["total"] == 1

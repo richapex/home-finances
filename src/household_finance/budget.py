@@ -27,9 +27,11 @@ Rules:
 
 from __future__ import annotations
 
+import calendar
 import json
 import sqlite3
 from dataclasses import dataclass
+from datetime import date, timedelta
 
 from .audit import (account_path_map, budget_entry_snapshot, budget_schedule_snapshot,
                     new_uuid, write_audit)
@@ -481,3 +483,138 @@ def delete_schedule(conn: sqlite3.Connection, sched_id: int, ident: Identity) ->
         old = _snap(conn, SCHEDULE, sched_id)
         conn.execute("DELETE FROM budget_schedules WHERE id = ?", (sched_id,))
         _audit(conn, SCHEDULE, row, "delete", ident, old, None)
+
+
+# -- running schedules -----------------------------------------------------------
+
+def _last_day(y: int, m: int) -> int:
+    return calendar.monthrange(y, m)[1]
+
+
+def add_months(d: date, months: int) -> date:
+    """Same day, months later. The last day of a month stays the last day
+    (Jan 31 -> Feb 28 -> Mar 31); otherwise a day past the end of the shorter
+    month becomes its last day."""
+    y, m = divmod(d.year * 12 + d.month - 1 + months, 12)
+    m += 1
+    if d.day == _last_day(d.year, d.month):
+        return date(y, m, _last_day(y, m))
+    return date(y, m, min(d.day, _last_day(y, m)))
+
+
+def _semimonthly_step(d: date) -> date:
+    """Semimonthly runs on the 15th and on the last day of each month."""
+    last = _last_day(d.year, d.month)
+    if d.day < 15:
+        return d.replace(day=15)
+    if d.day < last:
+        return d.replace(day=last)
+    return add_months(d.replace(day=15), 1)
+
+
+def next_due(d: date, frequency: str, interval: int = 1) -> date | None:
+    """The due date after d, or None for a schedule that runs once."""
+    if frequency == "once":
+        return None
+    days = {"daily": 1, "weekly": 7, "biweekly": 14}
+    months = {"monthly": 1, "quarterly": 3, "semiannually": 6, "annually": 12}
+    if frequency in days:
+        return d + timedelta(days=days[frequency] * interval)
+    if frequency in months:
+        return add_months(d, months[frequency] * interval)
+    if frequency == "semimonthly":
+        for _ in range(interval):
+            d = _semimonthly_step(d)
+        return d
+    raise LedgerError(f"'{frequency}' is not a frequency")
+
+
+def _scheduler_audit(conn: sqlite3.Connection, owner: Owner, row_id: int, row_uuid: bytes,
+                     action: str, ident: Identity, old: dict | None, new: dict | None) -> None:
+    write_audit(conn, context="scheduler", table=owner.table, row_id=row_id,
+                row_uuid=row_uuid, action=action, user_id=ident.user_id,
+                installation_id=ident.installation_id, old=old, new=new)
+
+
+def run_due_schedules(conn: sqlite3.Connection, ident: Identity,
+                      today: date | None = None) -> list[dict]:
+    """Make the allocation entries of every active, auto-entered schedule
+    that has come due, and move each schedule's next due date past today.
+
+    A schedule that has not run for several periods catches up: one entry per
+    missed due date, each dated on its due date. Lines on archived categories
+    are left out of the entry; if no line is left, no entry is made but the
+    schedule still moves on. A schedule past its end date, or a "once"
+    schedule that has run, is made inactive. Schedules that do not auto-enter
+    are left due (reminders are not written yet).
+
+    Runs only on the primary installation; elsewhere it does nothing.
+    Returns one {"schedule", "date", "entry_id", "skipped"} per due date
+    (entry_id None when no entry was made).
+    """
+    if not ident.is_primary:
+        return []
+    today = today or date.today()
+    made: list[dict] = []
+    with transaction(conn):
+        due = conn.execute(
+            "SELECT * FROM budget_schedules WHERE is_active = 1 AND auto_enter = 1"
+            " AND next_due_date <= ? ORDER BY next_due_date, id",
+            (today.isoformat(),)).fetchall()
+        for sched in due:
+            old = _snap(conn, SCHEDULE, sched["id"])
+            lines = conn.execute(
+                "SELECT l.account_id, l.amount, l.memo, p.path, p.is_archived"
+                "  FROM budget_schedule_lines l JOIN v_account_paths p ON p.id = l.account_id"
+                " WHERE l.budget_schedule_id = ? ORDER BY l.sort_order, l.id",
+                (sched["id"],)).fetchall()
+            keep = [ln for ln in lines if not ln["is_archived"]]
+            skipped = [ln["path"] for ln in lines if ln["is_archived"]]
+            end = date.fromisoformat(sched["end_date"]) if sched["end_date"] else None
+            when: date | None = date.fromisoformat(sched["next_due_date"])
+            active = True
+            while when is not None and when <= today:
+                if end is not None and when > end:
+                    active = False
+                    break
+                entry_id = None
+                if keep:
+                    entry_id = _make_scheduled_entry(conn, sched, when, keep, ident)
+                made.append({"schedule": sched["name"], "date": when.isoformat(),
+                             "entry_id": entry_id, "skipped": skipped})
+                nxt = next_due(when, sched["frequency"], sched["interval_count"])
+                if nxt is None:
+                    active = False
+                    break
+                when = nxt
+            if when is not None and end is not None and when > end:
+                active = False
+            values = {"is_active": int(active)}
+            if when is not None:
+                values["next_due_date"] = when.isoformat()
+            conn.execute(
+                f"UPDATE budget_schedules SET {', '.join(f'{k} = ?' for k in values)},"
+                " updated_by = ?, updated_at = ? WHERE id = ?",
+                (*values.values(), ident.user_id, utc_now(), sched["id"]))
+            new = _snap(conn, SCHEDULE, sched["id"])
+            if new != old:
+                _scheduler_audit(conn, SCHEDULE, sched["id"], sched["uuid"], "update", ident,
+                                 old, new)
+    return made
+
+
+def _make_scheduled_entry(conn: sqlite3.Connection, sched: sqlite3.Row, when: date,
+                          lines: list[sqlite3.Row], ident: Identity) -> int:
+    row_uuid = new_uuid()
+    now = utc_now()
+    entry_id = conn.execute(
+        "INSERT INTO budget_entries (uuid, entry_date, kind, memo, budget_schedule_id,"
+        " created_by, created_at, updated_by, updated_at)"
+        " VALUES (?, ?, 'allocation', ?, ?, ?, ?, ?, ?)",
+        (row_uuid, when.isoformat(), sched["memo"], sched["id"], ident.user_id, now,
+         ident.user_id, now)).lastrowid
+    for ln in lines:
+        _insert_line(conn, ENTRY, entry_id, ln["account_id"], ln["amount"], ln["memo"])
+    _scheduler_audit(conn, ENTRY, entry_id, row_uuid, "insert", ident, None,
+                     _snap(conn, ENTRY, entry_id))
+    return entry_id
