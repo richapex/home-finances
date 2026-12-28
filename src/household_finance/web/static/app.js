@@ -3,6 +3,11 @@
 // Account list on the left, the chosen account's register on the right.
 // Every value in a register row can be clicked and typed over; Enter or Tab
 // saves it, Escape puts it back.
+//
+// A blank row at the end of the register enters a new transaction. Its values
+// are kept in the page as they are typed. Enter, or the row's Enter button
+// (Tab past the memo goes to it), records the transaction, and the row starts
+// over.
 
 const PAGE = 500;
 
@@ -26,6 +31,9 @@ const SUBTYPE_NAMES = {
 // Tab order of the values in a row.
 const FIELDS = ["date", "check_number", "payee", "payment", "deposit", "category", "memo"];
 
+// data-id of the blank row at the end of the register.
+const NEW = "new";
+
 const state = {
   accounts: [],
   accountId: null,
@@ -34,6 +42,7 @@ const state = {
   pendingFocus: null,  // {id, field} to open after the next render
   showArchived: localStorage.getItem("showArchived") === "1",
   saves: new Set(),    // changes sent to the server and not yet answered
+  drafts: new Map(),   // account id -> what is typed in its blank row
 };
 
 const $ = (id) => document.getElementById(id);
@@ -41,8 +50,8 @@ const $ = (id) => document.getElementById(id);
 // ---- helpers ------------------------------------------------------------------
 
 // Send a change, remembering it until the server answers, so Close can wait.
-function save(path, body) {
-  const request = api(path, { method: "PATCH", body: JSON.stringify(body) });
+function save(path, body, method = "PATCH") {
+  const request = api(path, { method, body: JSON.stringify(body) });
   state.saves.add(request);
   const forget = () => state.saves.delete(request);
   request.then(forget, forget);
@@ -86,6 +95,12 @@ function escapeHtml(text) {
 function formatDate(iso) {
   const [y, m, d] = iso.split("-");
   return `${m}/${d}/${y}`;
+}
+
+function todayText() {
+  const now = new Date();
+  return `${String(now.getMonth() + 1).padStart(2, "0")}/`
+    + `${String(now.getDate()).padStart(2, "0")}/${now.getFullYear()}`;
 }
 
 // Liability balances are stored negative (credits); show what is owed as positive.
@@ -202,8 +217,10 @@ function renderRegister() {
 
   const table = document.querySelector("table.register");
   table.querySelectorAll("tbody.txn").forEach((tb) => tb.remove());
-  $("register-empty").hidden = reg.rows.length > 0;
-  table.insertAdjacentHTML("beforeend", reg.rows.map((r) => rowHtml(r, acct.kind)).join(""));
+  // Archived accounts take no new transactions, so they have no blank row.
+  $("register-empty").hidden = reg.rows.length > 0 || !acct.is_archived;
+  table.insertAdjacentHTML("beforeend", reg.rows.map((r) => rowHtml(r, acct.kind)).join("")
+    + (acct.is_archived ? "" : draftHtml()));
 
   if (reopen) {
     const cell = findCell(reopen.id, reopen.field);
@@ -220,7 +237,119 @@ function renderRegister() {
 }
 
 function rowById(id) {
+  if (id === NEW) return { draft: currentDraft() };
   return state.register.rows.find((r) => r.id === id);
+}
+
+function rowId(tbody) {
+  return tbody.dataset.id === NEW ? NEW : Number(tbody.dataset.id);
+}
+
+// ---- the blank row ------------------------------------------------------------
+
+function blankDraft(date) {
+  return { date: date || todayText(), check_number: "", payee: "", payment: "",
+           deposit: "", category: "", memo: "", cleared: "uncleared" };
+}
+
+// What is typed in this account's blank row; kept when another account is chosen.
+function currentDraft() {
+  let draft = state.drafts.get(state.accountId);
+  if (!draft) {
+    draft = blankDraft();
+    state.drafts.set(state.accountId, draft);
+  }
+  return draft;
+}
+
+// Has anything been typed besides the date?
+function draftTouched(draft) {
+  return FIELDS.some((f) => f !== "date" && draft[f].trim() !== "")
+    || draft.cleared !== "uncleared";
+}
+
+function draftHtml() {
+  const draft = currentDraft();
+  const row = { draft };
+  const cell = (field, extra = "") => {
+    const text = draft[field];
+    return `<span class="cell editable ${extra}" data-field="${field}"`
+      + ` data-placeholder="${PLACEHOLDERS[field]}"`
+      + ` title="${escapeHtml(text || PLACEHOLDERS[field])}">${escapeHtml(text)}</span>`;
+  };
+  return `<tbody class="txn draft" data-id="${NEW}">`
+    + `<tr class="l1">`
+    + `<td>${cell("date")}</td>`
+    + `<td>${cell("check_number")}</td>`
+    + `<td>${cell("payee")}</td>`
+    + `<td class="r">${cell("payment", "num")}</td>`
+    + `<td class="c">${clearedHtml({ cleared: draft.cleared })}</td>`
+    + `<td class="r">${cell("deposit", "num")}</td>`
+    + `<td class="r draft-buttons">`
+    + `<button type="button" data-action="record" title="Record this transaction (Enter)">`
+    + `Enter</button>`
+    + `<button type="button" data-action="clear" title="Empty this row">Clear</button></td>`
+    + `</tr><tr class="l2">`
+    + `<td></td><td></td><td>${cell("category")}</td>`
+    + `<td colspan="4">${cell("memo")}</td>`
+    + `</tr></tbody>`;
+}
+
+const PLACEHOLDERS = {
+  date: "Date", check_number: "Num", payee: "Payee", payment: "", deposit: "",
+  category: "Category", memo: "Memo",
+};
+
+// Keep a typed value in the blank row. A payment empties the deposit and the
+// other way round, since a transaction has only one amount.
+function setDraftValue(field, value) {
+  const draft = currentDraft();
+  draft[field] = value.trim();
+  if (field === "payment" && draft.payment) draft.deposit = "";
+  if (field === "deposit" && draft.deposit) draft.payment = "";
+}
+
+// Show the draft's values. The cells are updated in place, not replaced: this
+// runs on blur, and replacing the cell being clicked would lose the click.
+function redrawDraft() {
+  const tbody = document.querySelector(`tbody.txn[data-id="${NEW}"]`);
+  if (!tbody) return;
+  const draft = currentDraft();
+  for (const cell of tbody.querySelectorAll(".cell[data-field]")) {
+    if (state.editor && state.editor.cell === cell) continue;
+    const text = draft[cell.dataset.field];
+    cell.classList.remove("editing", "saving");
+    cell.textContent = text;
+    cell.title = text || PLACEHOLDERS[cell.dataset.field];
+  }
+  const clr = tbody.querySelector(".cell[data-clr]");
+  clr.outerHTML = clearedHtml({ cleared: draft.cleared });
+}
+
+// Send the blank row to the server. On success the row starts over, keeping
+// the date (as Quicken does), and the date is ready to type over.
+async function recordDraft() {
+  const accountId = state.accountId;
+  const draft = currentDraft();
+  if (!draftTouched(draft)) return true;
+  let result;
+  try {
+    result = await save(`/api/accounts/${accountId}/transactions`, draft, "POST");
+  } catch (err) {
+    toast(err.message);
+    return false;
+  }
+  state.drafts.set(accountId, blankDraft(draft.date));
+  if (accountId !== state.accountId) return true;
+  state.pendingFocus = { id: NEW, field: "date" };
+  await refreshAfterChange(result.id, { extra: 1, scroll: "bottom" });
+  return true;
+}
+
+function clearDraft() {
+  if (state.editor && state.editor.id === NEW) closeEditor();
+  state.drafts.set(state.accountId, blankDraft());
+  redrawDraft();
 }
 
 function findCell(id, field) {
@@ -229,6 +358,7 @@ function findCell(id, field) {
 
 // Why a value cannot be typed over, or null if it can.
 function lockReason(row, field) {
+  if (row.draft) return null;
   switch (field) {
     case "date":
       return row.locked ? "Reconciled: the date cannot be changed." : null;
@@ -245,6 +375,7 @@ function lockReason(row, field) {
 
 // The text a value shows, and the text its editor starts with.
 function fieldText(row, field) {
+  if (row.draft) return row.draft[field] ?? "";
   switch (field) {
     case "date": return formatDate(row.date);
     case "payment": return row.amount < 0 ? money(-row.amount) : "";
@@ -294,8 +425,14 @@ function rowHtml(row, kind) {
 // ---- editing ------------------------------------------------------------------
 
 function openEditor(cell, value) {
+  if (state.editor && state.editor.id === NEW) {
+    // Moving within the blank row keeps what was typed.
+    setDraftValue(state.editor.field, state.editor.input.value);
+    closeEditor();
+    redrawDraft();
+  }
   if (state.editor) closeEditor(false);
-  const id = Number(cell.closest("tbody.txn").dataset.id);
+  const id = rowId(cell.closest("tbody.txn"));
   const field = cell.dataset.field;
   const row = rowById(id);
   const original = fieldText(row, field);
@@ -306,6 +443,7 @@ function openEditor(cell, value) {
   input.value = value ?? original;
   if (field === "payee") input.setAttribute("list", "payee-list");
   if (field === "category") input.setAttribute("list", "category-list");
+  if (id === NEW) input.placeholder = PLACEHOLDERS[field];
   cell.classList.add("editing");
   cell.replaceChildren(input);
   state.editor = { id, field, input, cell, original };
@@ -340,6 +478,12 @@ function closeEditor() {
 
 // The next value to edit after (id, field), moving forward (1) or back (-1).
 function neighbour(id, field, step) {
+  if (id === NEW) {
+    // Stay in the blank row; past the memo is its Enter button.
+    const f = FIELDS.indexOf(field) + step;
+    if (f >= FIELDS.length) return { button: true };
+    return f < 0 ? null : { id: NEW, field: FIELDS[f] };
+  }
   const rows = state.register.rows;
   let r = rows.findIndex((row) => row.id === id);
   let f = FIELDS.indexOf(field);
@@ -347,6 +491,9 @@ function neighbour(id, field, step) {
     f += step;
     if (f >= FIELDS.length) { f = 0; r += 1; }
     if (f < 0) { f = FIELDS.length - 1; r -= 1; }
+    if (r >= rows.length && !state.register.account.is_archived) {
+      return { id: NEW, field: "date" };  // on into the blank row
+    }
     if (r < 0 || r >= rows.length) return null;
     if (!lockReason(rows[r], FIELDS[f])) return { id: rows[r].id, field: FIELDS[f] };
   }
@@ -357,6 +504,26 @@ async function commitEditor(step, fromBlur = false) {
   if (!ed) return;
   const value = ed.input.value;
   const next = step ? neighbour(ed.id, ed.field, step) : null;
+
+  if (ed.id === NEW) {
+    // The blank row is kept in the page until it is recorded.
+    state.editor = null;
+    setDraftValue(ed.field, value);
+    redrawDraft();
+    ed.cell.classList.remove("editing");
+    if (step === null && !fromBlur) {
+      if (!(await recordDraft()) && !state.editor) {
+        const cell = findCell(NEW, ed.field);
+        if (cell) openEditor(cell);
+      }
+    } else if (next && next.button) {
+      document.querySelector(`tbody.txn[data-id="${NEW}"] button[data-action="record"]`)
+        .focus();
+    } else if (next) {
+      openEditor(findCell(next.id, next.field));
+    }
+    return;
+  }
 
   if (value.trim() === ed.original.trim()) {
     closeEditor();
@@ -391,7 +558,13 @@ async function commitEditor(step, fromBlur = false) {
 }
 
 async function toggleCleared(cell) {
-  const id = Number(cell.closest("tbody.txn").dataset.id);
+  const id = rowId(cell.closest("tbody.txn"));
+  if (id === NEW) {
+    const draft = currentDraft();
+    draft.cleared = draft.cleared === "cleared" ? "uncleared" : "cleared";
+    redrawDraft();
+    return;
+  }
   const row = rowById(id);
   if (row.cleared === "reconciled") return;
   try {
@@ -408,11 +581,12 @@ async function toggleCleared(cell) {
 
 // Balances change with almost any edit, so reload the rows on screen and the
 // account list. Payees or categories may have been added too.
-async function refreshAfterChange(id) {
-  const count = Math.max(PAGE, state.register.rows.length);
+// extra: transactions added, so the same earliest row stays on screen.
+async function refreshAfterChange(id, { extra = 0, scroll = "keep" } = {}) {
+  const count = Math.max(PAGE, state.register.rows.length + extra);
   try {
     await loadAccounts();
-    await loadRegister({ count, scroll: "keep" });
+    await loadRegister({ count, scroll });
     loadChoices();
   } catch (err) {
     toast(err.message);
@@ -440,6 +614,10 @@ async function closeApp() {
   btn.disabled = true;
   if (state.editor) await commitEditor(null, true);
   await Promise.allSettled([...state.saves]);
+  if (!(await recordUnfinished())) {
+    btn.disabled = false;
+    return;
+  }
   try {
     await api("/api/shutdown", { method: "POST", body: "{}" });
   } catch (err) {
@@ -452,6 +630,20 @@ async function closeApp() {
   // Browsers only let a page close a window that a script opened, or a tab
   // with nothing else in its history; otherwise the message above stays.
   window.close();
+}
+
+// Ask about new transactions typed but not recorded. False means stay open.
+async function recordUnfinished() {
+  for (const [accountId, draft] of state.drafts) {
+    if (!draftTouched(draft)) continue;
+    const acct = state.accounts.find((a) => a.id === accountId);
+    const name = acct ? acct.path : "an account";
+    if (!window.confirm(`A new transaction in ${name} has not been recorded.\n\n`
+        + "OK records it. Cancel throws it away.")) continue;
+    if (accountId !== state.accountId) await selectAccount(accountId);
+    if (!(await recordDraft())) return false;
+  }
+  return true;
 }
 
 // ---- start --------------------------------------------------------------------
@@ -469,7 +661,20 @@ function wireEvents() {
     renderAccounts();
   });
 
+  // Keep the editor open while the Enter or Clear button is pressed, so its
+  // value is not lost to the blur that the click would cause.
+  document.querySelector("table.register").addEventListener("mousedown", (e) => {
+    if (e.target.closest(".draft-buttons button")) e.preventDefault();
+  });
+
   document.querySelector("table.register").addEventListener("click", (e) => {
+    const action = e.target.closest(".draft-buttons button");
+    if (action) {
+      if (action.dataset.action === "clear") clearDraft();
+      else if (state.editor && state.editor.id === NEW) commitEditor(null);
+      else recordDraft();
+      return;
+    }
     const clr = e.target.closest(".cell[data-clr]");
     if (clr) {
       toggleCleared(clr);

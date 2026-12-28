@@ -115,7 +115,7 @@ src/household_finance/
   money.py         Cents <-> Decimal
   audit.py         audit_log rows and transaction snapshots
   identity.py      Which installation and user is running (created on first open)
-  ledger.py        Account list, registers and editing transactions
+  ledger.py        Account list, registers, adding and editing transactions
   qif/             QIF parser, transfer matching, import plan, budget
                    conversion, database writer
   web/             Local web server (localhost only) and the browser UI files
@@ -194,6 +194,17 @@ type over it. **Enter** saves, **Tab** saves and moves to the next value, and
 transaction cleared or not cleared. Dates can be typed as `M/D/YYYY`,
 `M/D/YY` or `M/D` (this year). Transfers show the other account in brackets,
 such as `[Visa]`. A new payee name is added to the payee list.
+
+To add a transaction, use the blank row at the end of the register. Its date
+starts as today. Fill in the values, using **Tab** to move between them. Then
+press **Enter**, or click the row's **Enter** button, to record the
+transaction. Tab past the memo goes to that button. A payment and a deposit
+cannot both be filled in: typing one empties the other. With no category, the
+transaction goes to `Uncategorized`. Once it is recorded, the blank row starts
+over and keeps the date you typed. **Clear** empties the row. What you type in
+the blank row is kept if you look at another account. If a row has not been
+recorded when you click **Close**, you are asked whether to record it.
+Archived accounts have no blank row.
 
 Some values cannot be changed here:
 

@@ -135,3 +135,18 @@ def test_shutdown_refuses_a_plain_form_post(db_path):
 def test_shutdown_without_a_running_server_is_503(client):
     resp = client.post("/api/shutdown", json={})
     assert resp.status_code == 503
+
+
+def test_post_new_transaction(books, client):
+    resp = client.post(f"/api/accounts/{books.checking}/transactions",
+                       json={"date": "2/3/2026", "payee": "Market", "payment": "7.50",
+                             "category": "Groceries"})
+    assert resp.status_code == 201
+    txn = resp.json()["id"]
+    assert books.splits(txn) == {books.checking: (-750, "uncleared"),
+                                 books.groceries: (750, "uncleared")}
+    resp = client.post(f"/api/accounts/{books.checking}/transactions",
+                       json={"date": "2/3/2026", "category": "Nope"})
+    assert resp.status_code == 409 and "Nope" in resp.json()["detail"]
+    resp = client.post("/api/accounts/9999/transactions", json={"date": "2/3/2026"})
+    assert resp.status_code == 404

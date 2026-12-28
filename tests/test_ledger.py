@@ -277,3 +277,84 @@ def test_transaction_must_be_in_the_account(books):
         books.change(books.card)  # card is not in Checking
     with pytest.raises(NotFound):
         books.change(9999)
+
+
+# -- adding a transaction ---------------------------------------------------------
+
+def add(books, account=None, **fields):
+    return ledger.create_transaction(books.conn, account or books.checking,
+                                     TransactionChange(**fields), books.ident)
+
+
+def test_new_payment_with_category(books):
+    txn = add(books, date="2/3/2026", check_number="101", payee="Market",
+              payment="12.34", category="groceries", memo="milk", cleared="cleared")
+    assert books.splits(txn) == {books.checking: (-1234, "cleared"),
+                                 books.groceries: (1234, "uncleared")}
+    t = books.conn.execute(
+        "SELECT t.txn_date, t.check_number, t.memo, t.origin_installation_id,"
+        "       t.created_by, p.name FROM transactions t JOIN payees p ON p.id = t.payee_id"
+        " WHERE t.id = ?", (txn,)).fetchone()
+    assert tuple(t) == ("2026-02-03", "101", "milk", books.ident.installation_id,
+                        books.ident.user_id, "Market")
+    # The existing payee was reused.
+    assert books.conn.execute(
+        "SELECT count(*) FROM payees WHERE name_key = 'market'").fetchone()[0] == 1
+    row = ledger.register(books.conn, books.checking)["rows"][-1]
+    assert row["id"] == txn and row["category"] == "Groceries"
+    assert row["balance"] == 100000 - 5000 - 10000 - 1234
+
+
+def test_new_deposit_and_transfer_in_a_liability(books):
+    txn = add(books, books.visa, date="2026-02-04", deposit="25", category="[Checking]")
+    assert books.splits(txn) == {books.visa: (2500, "uncleared"),
+                                 books.checking: (-2500, "uncleared")}
+
+
+def test_new_transaction_without_category_is_uncategorized(books):
+    txn = add(books, date="2/5/2026", payment="1")
+    other = [a for a in books.splits(txn) if a != books.checking][0]
+    assert books.conn.execute("SELECT name FROM accounts WHERE id = ?",
+                              (other,)).fetchone()[0] == "Uncategorized"
+
+
+def test_new_transaction_with_no_amount_is_zero(books):
+    txn = add(books, date="2/5/2026", payee="Nobody", category="Auto")
+    assert books.splits(txn) == {books.checking: (0, "uncleared"),
+                                 books.auto: (0, "uncleared")}
+
+
+def test_new_transaction_is_audited(books):
+    txn = add(books, date="2/5/2026", payment="3", category="Auto")
+    entry = books.conn.execute(
+        "SELECT action, context, user_id, new_values FROM audit_log"
+        " WHERE table_name = 'transactions' AND row_id = ?", (txn,)).fetchone()
+    assert (entry["action"], entry["context"], entry["user_id"]) == (
+        "insert", "ui", books.ident.user_id)
+    new = json.loads(entry["new_values"])
+    assert [s["amount"] for s in new["splits"]] == ["-3.00", "3.00"]
+
+
+@pytest.mark.parametrize("fields, message", [
+    ({}, "needs a date"),
+    ({"date": "soon"}, "not a date"),
+    ({"date": "1/1/2026", "payment": "1", "deposit": "2"}, "not both"),
+    ({"date": "1/1/2026", "payment": "lots"}, "not an amount"),
+    ({"date": "1/1/2026", "category": "Nope"}, "no category"),
+    ({"date": "1/1/2026", "category": "[Checking]"}, "its own account"),
+    ({"date": "1/1/2026", "category": "Old Hobby"}, "archived"),
+    ({"date": "1/1/2026", "cleared": "reconciled"}, "uncleared or cleared"),
+])
+def test_new_transaction_rules(books, fields, message):
+    before = books.conn.execute("SELECT count(*) FROM transactions").fetchone()[0]
+    with pytest.raises(LedgerError, match=message):
+        add(books, **fields)
+    assert books.conn.execute("SELECT count(*) FROM transactions").fetchone()[0] == before
+
+
+def test_new_transaction_needs_an_open_real_account(books):
+    with pytest.raises(NotFound):
+        add(books, books.groceries, date="1/1/2026")
+    closed = add_account(books.conn, "Old Savings", "asset", "savings", archived=True)
+    with pytest.raises(LedgerError, match="archived"):
+        add(books, closed, date="1/1/2026")

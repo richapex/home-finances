@@ -39,6 +39,18 @@ class TransactionPatch(BaseModel):
     cleared: str | None = None
 
 
+class NewTransaction(BaseModel):
+    """What was typed into the blank row at the end of a register."""
+    date: str
+    check_number: str = ""
+    payee: str = ""
+    memo: str = ""
+    category: str = ""
+    payment: str = ""
+    deposit: str = ""
+    cleared: str = "uncleared"
+
+
 def create_app(db_path: str | Path, api_docs: bool = False) -> FastAPI:
     """Build the application for the database at db_path.
 
@@ -119,6 +131,18 @@ def create_app(db_path: str | Path, api_docs: bool = False) -> FastAPI:
             return ledger.register(conn, account_id, limit=limit, offset=offset)
         except ledger.NotFound as e:
             raise HTTPException(404, str(e)) from None
+
+    @app.post("/api/accounts/{account_id}/transactions", status_code=201)
+    def create_transaction(account_id: int, entry: NewTransaction,
+                           conn: sqlite3.Connection = Depends(get_conn)) -> dict:
+        try:
+            txn_id = ledger.create_transaction(
+                conn, account_id, ledger.TransactionChange(**entry.model_dump()), ident)
+        except ledger.NotFound as e:
+            raise HTTPException(404, str(e)) from None
+        except ledger.LedgerError as e:
+            raise HTTPException(409, str(e)) from None
+        return {"id": txn_id}
 
     @app.patch("/api/transactions/{txn_id}")
     def update_transaction(txn_id: int, patch: TransactionPatch,

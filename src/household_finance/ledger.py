@@ -15,6 +15,11 @@ Rules for changing a transaction from a register:
   account.
 * Reconciled status is set only by reconciliation; the register toggles
   between uncleared and cleared.
+
+A new transaction is entered in the blank row at the end of a register. It has
+two splits: one in the register's account and one in the category (or, for a
+transfer, the other account). No category means the system Uncategorized
+account. New transactions cannot be added to an archived account.
 """
 
 from __future__ import annotations
@@ -34,6 +39,8 @@ from .text import name_key
 
 REAL_KINDS = ("asset", "liability")
 SPLIT_LABEL = "--Split--"
+# The system Uncategorized account (schema.sql seed data).
+UNCATEGORIZED_UUID = bytes.fromhex("5d0f6e2a8c4b4f1e9a3d7b6c1e2f0a02")
 
 
 class LedgerError(Exception):
@@ -335,3 +342,70 @@ def update_transaction(conn: sqlite3.Connection, txn_id: int, account_id: int,
         write_audit(conn, context="ui", table="transactions", row_id=txn_id,
                     row_uuid=txn["uuid"], action="update", user_id=ident.user_id,
                     installation_id=ident.installation_id, old=old, new=new)
+
+
+# -- adding a transaction --------------------------------------------------------
+
+def create_transaction(conn: sqlite3.Connection, account_id: int,
+                       entry: TransactionChange, ident: Identity) -> int:
+    """Record what was typed into the blank row of account_id's register.
+
+    Empty or missing payment and deposit mean an amount of zero. Returns the
+    new transaction's id.
+    """
+    with transaction(conn):
+        acct = conn.execute(
+            "SELECT id, path, kind, is_archived FROM v_account_paths WHERE id = ?",
+            (account_id,)).fetchone()
+        if acct is None or acct["kind"] not in REAL_KINDS:
+            raise NotFound(f"no account with id {account_id}")
+        if acct["is_archived"]:
+            raise LedgerError(f"'{acct['path']}' is archived; "
+                              "transactions cannot be added to it")
+        if not (entry.date or "").strip():
+            raise LedgerError("a new transaction needs a date")
+        txn_date = parse_date(entry.date)
+
+        payment = (entry.payment or "").strip()
+        deposit = (entry.deposit or "").strip()
+        if payment and deposit:
+            raise LedgerError("give a payment or a deposit, not both")
+        amount = -parse_amount(payment) if payment else parse_amount(deposit)
+
+        if (entry.category or "").strip():
+            target = _find_category(conn, entry.category)
+            if target["id"] == account_id:
+                raise LedgerError("a transaction cannot transfer to its own account")
+            if target["is_archived"]:
+                raise LedgerError(f"'{target['path']}' is archived")
+            other_id = target["id"]
+        else:
+            other_id = conn.execute("SELECT id FROM accounts WHERE uuid = ?",
+                                    (UNCATEGORIZED_UUID,)).fetchone()["id"]
+
+        cleared = entry.cleared or "uncleared"
+        if cleared not in ("uncleared", "cleared"):
+            raise LedgerError("cleared status must be uncleared or cleared")
+
+        row_uuid = new_uuid()
+        now = utc_now()
+        txn_id = conn.execute(
+            "INSERT INTO transactions (uuid, txn_date, payee_id, check_number, memo,"
+            " origin_installation_id, created_by, created_at, updated_by, updated_at)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (row_uuid, txn_date, _payee_id(conn, entry.payee or "", ident),
+             (entry.check_number or "").strip() or None, (entry.memo or "").strip(),
+             ident.installation_id, ident.user_id, now, ident.user_id, now)).lastrowid
+        # The other side of a transfer is cleared in its own register.
+        for order, (split_account, split_amount, split_cleared) in enumerate(
+                [(account_id, amount, cleared), (other_id, -amount, "uncleared")]):
+            conn.execute(
+                "INSERT INTO splits (uuid, transaction_id, account_id, txn_date, amount,"
+                " cleared, sort_order) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (new_uuid(), txn_id, split_account, txn_date, split_amount,
+                 split_cleared, order))
+        write_audit(conn, context="ui", table="transactions", row_id=txn_id,
+                    row_uuid=row_uuid, action="insert", user_id=ident.user_id,
+                    installation_id=ident.installation_id,
+                    new=transaction_snapshot(conn, txn_id))
+    return txn_id
