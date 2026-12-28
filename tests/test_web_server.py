@@ -110,6 +110,42 @@ def test_patch_that_breaks_a_rule_is_a_conflict(books, client):
     assert resp.status_code == 404
 
 
+def test_delete_transaction(books, client):
+    assert client.delete(f"/api/transactions/{books.food}").status_code == 200
+    assert books.splits(books.food) == {}
+    assert client.delete(f"/api/transactions/{books.food}").status_code == 404
+    resp = client.delete(f"/api/transactions/{books.paycheck}")
+    assert resp.status_code == 409
+    assert "reconciled" in resp.json()["detail"]
+
+
+def test_duplicate_and_move_transaction(books, client):
+    resp = client.post(f"/api/transactions/{books.food}/duplicate", json={})
+    assert resp.status_code == 201
+    copy = resp.json()["id"]
+    assert books.splits(copy)[books.checking] == (-5000, "uncleared")
+    resp = client.post(f"/api/transactions/{copy}/move",
+                       json={"account_id": books.checking, "to_account_id": books.visa})
+    assert resp.status_code == 200
+    assert books.visa in books.splits(copy)
+    resp = client.post(f"/api/transactions/{books.paycheck}/move",
+                       json={"account_id": books.checking, "to_account_id": books.visa})
+    assert resp.status_code == 409
+
+
+def test_duplicate_refuses_a_plain_form_post(books, client):
+    resp = client.post(f"/api/transactions/{books.food}/duplicate", data={"x": "1"})
+    assert resp.status_code == 415
+
+
+def test_move_refuses_a_body_that_is_not_json(books, client):
+    resp = client.post(f"/api/transactions/{books.food}/move",
+                       content=f'{{"account_id": {books.checking}, "to_account_id": {books.visa}}}',
+                       headers={"Content-Type": "text/plain"})
+    assert resp.status_code == 422
+    assert books.checking in books.splits(books.food)
+
+
 def test_shutdown_calls_the_servers_stop_hook(db_path):
     app = create_app(db_path)
     calls = []

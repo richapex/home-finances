@@ -9,6 +9,10 @@
 // are kept in the page as they are typed. Enter, or the row's Enter button
 // (Tab past the memo goes to it), records the transaction, and the row starts
 // over.
+//
+// Right-clicking a transaction opens the page's own menu for that row
+// (Delete, Duplicate, Move to another account). Shift+right-click, or
+// right-clicking inside a value being typed, still gives the browser's menu.
 
 const PAGE = 500;
 
@@ -61,6 +65,7 @@ const state = {
   saves: new Set(),    // changes sent to the server and not yet answered
   drafts: new Map(),   // account id -> what is typed in its blank row
   isPrimary: false,    // only the primary installation sets or undoes R
+  menu: null,          // the open row menu: {id, tbody}
 };
 
 const $ = (id) => document.getElementById(id);
@@ -69,7 +74,9 @@ const $ = (id) => document.getElementById(id);
 
 // Send a change, remembering it until the server answers, so Close can wait.
 function save(path, body, method = "PATCH") {
-  const request = api(path, { method, body: JSON.stringify(body) });
+  const options = { method };
+  if (body !== undefined) options.body = JSON.stringify(body);
+  const request = api(path, options);
   state.saves.add(request);
   const forget = () => state.saves.delete(request);
   request.then(forget, forget);
@@ -126,10 +133,13 @@ function shownBalance(kind, cents) {
   return kind === "liability" ? -cents : cents;
 }
 
+// A message at the top of the page: an error, or kind "info" for news.
 let toastTimer = null;
-function toast(message) {
+function toast(message, kind = "error") {
   const el = $("toast");
   el.textContent = message;
+  el.className = `toast ${kind}`;
+  el.setAttribute("role", kind === "error" ? "alert" : "status");
   el.hidden = false;
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => { el.hidden = true; }, 6000);
@@ -224,6 +234,8 @@ function renderRegister() {
   $("load-earlier-btn").textContent =
     `Show ${Math.min(remaining, PAGE)} earlier transactions (${remaining} not shown)`;
 
+  closeRowMenu();  // its row is about to be replaced
+
   // Remember an editor that is open while the rows are redrawn.
   let reopen = null;
   if (state.editor) {
@@ -256,6 +268,9 @@ function renderRegister() {
 
 function rowById(id) {
   if (id === NEW) return { draft: currentDraft() };
+  // Null while another account's register is loading: its rows are still on
+  // screen, but are no longer this register's.
+  if (!state.register) return null;
   return state.register.rows.find((r) => r.id === id);
 }
 
@@ -481,6 +496,7 @@ function openEditor(cell, value) {
   const id = rowId(cell.closest("tbody.txn"));
   const field = cell.dataset.field;
   const row = rowById(id);
+  if (!row) return;
   const original = fieldText(row, field);
   const input = document.createElement("input");
   input.type = "text";
@@ -617,7 +633,7 @@ async function toggleCleared(cell) {
     return;
   }
   const row = rowById(id);
-  if (row.cleared === "reconciled") return;
+  if (!row || row.cleared === "reconciled") return;
   try {
     await save(`/api/transactions/${id}`, {
       account_id: state.accountId,
@@ -645,6 +661,171 @@ async function refreshAfterChange(id, { extra = 0, scroll = "keep" } = {}) {
   }
   const tb = document.querySelector(`tbody.txn[data-id="${id}"]`);
   if (tb) tb.classList.add("flash");
+}
+
+// ---- row menu (right-click) ---------------------------------------------------
+
+// The items of a transaction's menu, with the reason an item cannot be used.
+function rowMenuItems(row) {
+  const archived = state.register.account.is_archived;
+  return [
+    { action: "duplicate", label: "Duplicate",
+      disabled: archived ? "This account is archived." : null },
+    { action: "move", label: "Move to another account…",
+      disabled: row.locked ? `${reconciledWhere(row)}: it cannot be moved.` : null },
+    { separator: true },
+    { action: "delete", label: "Delete",
+      disabled: row.locked ? `${reconciledWhere(row)}: it cannot be deleted.` : null },
+  ];
+}
+
+function openRowMenu(tbody, x, y) {
+  closeRowMenu();
+  const id = rowId(tbody);
+  const row = rowById(id);
+  if (!row) return;
+  const menu = $("row-menu");
+  menu.innerHTML = rowMenuItems(row).map((item) => item.separator ? "<hr>"
+    : `<button type="button" role="menuitem" data-action="${item.action}"`
+      + (item.disabled ? ` disabled title="${escapeHtml(item.disabled)}"` : "")
+      + `>${escapeHtml(item.label)}</button>`).join("");
+  tbody.classList.add("menu-open");
+  state.menu = { id, tbody };
+
+  // Show it at the pointer, kept inside the window.
+  menu.style.left = "0px";
+  menu.style.top = "0px";
+  menu.hidden = false;
+  const { width, height } = menu.getBoundingClientRect();
+  menu.style.left = `${Math.max(0, Math.min(x, window.innerWidth - width - 4))}px`;
+  menu.style.top = `${Math.max(0, y + height > window.innerHeight ? y - height : y)}px`;
+  const first = menu.querySelector("button:not(:disabled)");
+  (first || menu).focus();
+}
+
+function closeRowMenu() {
+  if (!state.menu) return;
+  state.menu.tbody.classList.remove("menu-open");
+  state.menu = null;
+  $("row-menu").hidden = true;
+}
+
+function runRowMenu(action) {
+  const { id } = state.menu;
+  closeRowMenu();
+  if (action === "delete") deleteTransaction(id);
+  else if (action === "duplicate") duplicateTransaction(id);
+  else if (action === "move") moveTransaction(id);
+}
+
+// Up and Down move between the items that can be used; Escape closes.
+function rowMenuKey(e) {
+  const items = [...$("row-menu").querySelectorAll("button:not(:disabled)")];
+  if (e.key === "Escape" || e.key === "Tab") {
+    e.preventDefault();
+    closeRowMenu();
+  } else if ((e.key === "ArrowDown" || e.key === "ArrowUp") && items.length) {
+    e.preventDefault();
+    const at = items.indexOf(document.activeElement);
+    const step = e.key === "ArrowDown" ? 1 : -1;
+    items[(at + step + items.length) % items.length].focus();
+  }
+}
+
+// Ask first, saying what goes with it: the other side of a transfer, every
+// split, and (on a secondary installation) that the primary keeps its copy.
+async function deleteTransaction(id) {
+  const row = rowById(id);
+  if (!row) return;
+  const column = row.amount < 0 ? $("col-out").textContent : $("col-in").textContent;
+  const lines = [`${formatDate(row.date)}   ${row.payee || "(no payee)"}`
+    + `   ${column} ${money(Math.abs(row.amount))}`];
+  if (!row.simple && row.splits.length) {
+    lines.push("It is a split transaction: every split is deleted.");
+  } else if (row.category.startsWith("[")) {
+    lines.push(`It is a transfer: it is also removed from ${row.category}.`);
+  }
+  if (!state.isPrimary) {
+    lines.push("This is a secondary installation. The deletion is not sent to the "
+      + "primary: if the primary already has this transaction, it comes back with "
+      + "the next copy of the primary's database.");
+  }
+  if (!window.confirm(`Delete this transaction?\n\n${lines.join("\n\n")}`)) return;
+  if (state.editor && state.editor.id === id) closeEditor();
+  try {
+    await save(`/api/transactions/${id}`, undefined, "DELETE");
+  } catch (err) {
+    toast(err.message);
+    return;
+  }
+  await refreshAfterChange(id, { extra: -1 });
+}
+
+// The copy has the same date; it comes last among that date's transactions.
+async function duplicateTransaction(id) {
+  let result;
+  try {
+    result = await save(`/api/transactions/${id}/duplicate`, {}, "POST");
+  } catch (err) {
+    toast(err.message);
+    return;
+  }
+  await refreshAfterChange(result.id, { extra: 1 });
+}
+
+// Which account to move a transaction to: open real accounts, in the
+// sidebar's groups, except this one and the other side of a transfer.
+function moveTargets(row) {
+  const groups = [];
+  for (const group of GROUPS) {
+    const members = state.accounts
+      .filter((a) => group.subtypes.includes(a.subtype) && !a.is_archived
+        && a.id !== state.accountId && row.category !== `[${a.path}]`)
+      .sort((a, b) => group.subtypes.indexOf(a.subtype) - group.subtypes.indexOf(b.subtype));
+    if (members.length) groups.push({ title: group.title, members });
+  }
+  return groups;
+}
+
+function askMoveTarget(row) {
+  const dialog = $("move-dialog");
+  const groups = moveTargets(row);
+  $("move-what").textContent = `${formatDate(row.date)}   ${row.payee || "(no payee)"}`
+    + `   ${money(Math.abs(row.amount))}, from ${state.register.account.path}`;
+  $("move-to").innerHTML = groups.map((g) => `<optgroup label="${escapeHtml(g.title)}">`
+    + g.members.map((a) => `<option value="${a.id}">${escapeHtml(a.path)}</option>`).join("")
+    + "</optgroup>").join("");
+  dialog.returnValue = "";
+  dialog.showModal();
+  $("move-to").focus();
+  return new Promise((resolve) => {
+    dialog.addEventListener("close", () => {
+      resolve(dialog.returnValue === "move" && $("move-to").value
+        ? Number($("move-to").value) : null);
+    }, { once: true });
+  });
+}
+
+async function moveTransaction(id) {
+  const row = rowById(id);
+  if (!row) return;
+  if (!moveTargets(row).length) {
+    toast("There is no other open account to move it to.");
+    return;
+  }
+  const to = await askMoveTarget(row);
+  if (to === null) return;
+  if (state.editor && state.editor.id === id) closeEditor();
+  try {
+    await save(`/api/transactions/${id}/move`,
+               { account_id: state.accountId, to_account_id: to }, "POST");
+  } catch (err) {
+    toast(err.message);
+    return;
+  }
+  const target = state.accounts.find((a) => a.id === to);
+  await refreshAfterChange(id, { extra: -1 });
+  toast(`Moved to ${target ? target.path : "the other account"}.`, "info");
 }
 
 // ---- payee and category suggestions -------------------------------------------
@@ -734,6 +915,31 @@ function wireEvents() {
     const cell = e.target.closest(".cell.editable");
     if (cell && !cell.classList.contains("editing")) openEditor(cell);
   });
+
+  // The page's own menu replaces the browser's on a transaction. The blank
+  // row, a value being typed, and Shift+right-click keep the browser's menu.
+  document.querySelector("table.register").addEventListener("contextmenu", (e) => {
+    if (e.shiftKey || e.target.closest("input")) return;
+    const tbody = e.target.closest("tbody.txn");
+    if (!tbody || tbody.dataset.id === NEW) return;
+    e.preventDefault();
+    openRowMenu(tbody, e.clientX, e.clientY);
+  });
+  const menu = $("row-menu");
+  menu.addEventListener("click", (e) => {
+    const item = e.target.closest("button[data-action]");
+    if (item && !item.disabled) runRowMenu(item.dataset.action);
+  });
+  menu.addEventListener("keydown", rowMenuKey);
+  menu.addEventListener("contextmenu", (e) => e.preventDefault());
+  // Any press outside the menu closes it; a right-click on another row then
+  // opens that row's menu.
+  document.addEventListener("mousedown", (e) => {
+    if (state.menu && !menu.contains(e.target)) closeRowMenu();
+  }, true);
+  $("register-scroll").addEventListener("scroll", closeRowMenu);
+  window.addEventListener("resize", closeRowMenu);
+  window.addEventListener("blur", closeRowMenu);
 
   $("close-btn").addEventListener("click", closeApp);
 

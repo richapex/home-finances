@@ -344,6 +344,166 @@ def test_transaction_must_be_in_the_account(books):
 
 # -- adding a transaction ---------------------------------------------------------
 
+# -- deleting a transaction -----------------------------------------------------
+
+def test_delete_removes_the_transaction_and_its_splits(books):
+    ledger.delete_transaction(books.conn, books.split, books.ident)
+    assert books.conn.execute("SELECT count(*) FROM transactions WHERE id = ?",
+                              (books.split,)).fetchone()[0] == 0
+    assert books.splits(books.split) == {}
+    ids = [r["id"] for r in ledger.register(books.conn, books.checking)["rows"]]
+    assert ids == [books.paycheck, books.food]
+
+
+def test_delete_is_audited_with_the_old_transaction(books):
+    ledger.delete_transaction(books.conn, books.food, books.ident)
+    audit = books.conn.execute(
+        "SELECT table_name, row_id, action, old_values, new_values, user_id FROM audit_log"
+        " WHERE context = 'ui'").fetchall()
+    assert [(a["table_name"], a["row_id"], a["action"]) for a in audit] == [
+        ("transactions", books.food, "delete")]
+    old = json.loads(audit[0]["old_values"])
+    assert old["payee"] == "Market" and len(old["splits"]) == 2
+    assert audit[0]["new_values"] is None
+    assert audit[0]["user_id"] == books.ident.user_id
+
+
+def test_delete_a_transfer_removes_it_from_both_accounts(books):
+    move = add_transaction(books.conn, "2026-01-09", (books.checking, -1000), (books.visa, 1000))
+    ledger.delete_transaction(books.conn, move, books.ident)
+    for account in (books.checking, books.visa):
+        assert move not in [r["id"] for r in ledger.register(books.conn, account)["rows"]]
+
+
+def test_reconciled_transaction_cannot_be_deleted(books):
+    savings = add_account(books.conn, "Savings", "asset", "savings")
+    move = add_transaction(books.conn, "2026-01-09", (books.checking, -1000), (savings, 1000))
+    books.conn.execute("UPDATE splits SET cleared = 'reconciled' WHERE transaction_id = ?"
+                       " AND account_id = ?", (move, savings))
+    for txn in (books.paycheck, move):
+        with pytest.raises(LedgerError, match="reconciled"):
+            ledger.delete_transaction(books.conn, txn, books.ident)
+        assert len(books.splits(txn)) == 2
+    assert books.conn.execute("SELECT count(*) FROM audit_log WHERE context = 'ui'"
+                              ).fetchone()[0] == 0
+
+
+def test_delete_unknown_transaction(books):
+    with pytest.raises(NotFound):
+        ledger.delete_transaction(books.conn, 9999, books.ident)
+
+
+# -- duplicating and moving a transaction ---------------------------------------
+
+def header(books, txn):
+    return tuple(books.conn.execute(
+        "SELECT txn_date, payee_id, check_number, memo FROM transactions WHERE id = ?",
+        (txn,)).fetchone())
+
+
+def split_lines(books, txn):
+    return [tuple(r) for r in books.conn.execute(
+        "SELECT account_id, txn_date, amount, memo, cleared, sort_order FROM splits"
+        " WHERE transaction_id = ? ORDER BY sort_order, id", (txn,))]
+
+
+def test_duplicate_copies_everything_but_the_cleared_status(books):
+    books.change(books.food, check_number="101", memo="weekly", cleared="cleared")
+    books.conn.execute("UPDATE splits SET memo = 'milk' WHERE transaction_id = ?"
+                       " AND account_id = ?", (books.food, books.groceries))
+    tag = books.conn.execute("INSERT INTO tags (uuid, name, name_key) VALUES (?, 'Home', 'home')",
+                             (u(),)).lastrowid
+    split = books.conn.execute("SELECT id FROM splits WHERE transaction_id = ? AND account_id = ?",
+                               (books.food, books.groceries)).fetchone()[0]
+    books.conn.execute("INSERT INTO split_tags VALUES (?, ?)", (split, tag))
+
+    copy = ledger.duplicate_transaction(books.conn, books.food, books.ident)
+    assert copy != books.food
+    assert header(books, copy) == header(books, books.food)
+    original = split_lines(books, books.food)
+    assert [line[4] for line in original] == ["cleared", "uncleared"]
+    assert split_lines(books, copy) == [line[:4] + ("uncleared",) + line[5:]
+                                        for line in original]
+    assert books.conn.execute(
+        "SELECT count(*) FROM split_tags st JOIN splits s ON s.id = st.split_id"
+        " WHERE s.transaction_id = ? AND st.tag_id = ?", (copy, tag)).fetchone()[0] == 1
+    audit = books.conn.execute("SELECT row_id, action FROM audit_log WHERE context = 'ui'"
+                               " ORDER BY id DESC LIMIT 1").fetchone()
+    assert tuple(audit) == (copy, "insert")
+
+
+def test_duplicate_a_reconciled_or_split_transaction(books):
+    copy = ledger.duplicate_transaction(books.conn, books.paycheck, books.ident)
+    assert books.splits(copy) == {books.checking: (100000, "uncleared"),
+                                  books.salary: (-100000, "uncleared")}
+    copy = ledger.duplicate_transaction(books.conn, books.split, books.ident)
+    assert len(books.splits(copy)) == 3
+    rows = {r["id"]: r for r in ledger.register(books.conn, books.checking)["rows"]}
+    assert rows[copy]["category"] == ledger.SPLIT_LABEL and not rows[copy]["locked"]
+
+
+def test_duplicate_refuses_an_archived_account(books):
+    old = add_transaction(books.conn, "2026-01-03", (books.checking, -700), (books.old, 700))
+    with pytest.raises(LedgerError, match="Old Hobby' is archived"):
+        ledger.duplicate_transaction(books.conn, old, books.ident)
+    with pytest.raises(NotFound):
+        ledger.duplicate_transaction(books.conn, 9999, books.ident)
+
+
+def move(books, txn, to, account=None):
+    ledger.move_transaction(books.conn, txn, account or books.checking, to, books.ident)
+
+
+def test_move_takes_this_side_to_another_account(books):
+    books.change(books.food, cleared="cleared")
+    move(books, books.food, books.visa)
+    assert books.splits(books.food) == {books.visa: (-5000, "uncleared"),
+                                        books.groceries: (5000, "uncleared")}
+    checking = [r["id"] for r in ledger.register(books.conn, books.checking)["rows"]]
+    visa = {r["id"]: r for r in ledger.register(books.conn, books.visa)["rows"]}
+    assert books.food not in checking
+    assert visa[books.food]["category"] == "Groceries"
+    audit = books.conn.execute("SELECT action, old_values, new_values FROM audit_log"
+                               " WHERE context = 'ui' ORDER BY id DESC LIMIT 1").fetchone()
+    assert audit["action"] == "update"
+    assert {s["account"] for s in json.loads(audit["new_values"])["splits"]} == {
+        "Visa", "Groceries"}
+
+
+def test_move_every_split_in_this_account(books):
+    savings = add_account(books.conn, "Savings", "asset", "savings")
+    two = add_transaction(books.conn, "2026-01-09", (books.checking, -300),
+                          (books.checking, -200), (books.groceries, 500))
+    move(books, two, savings)
+    assert sorted(r[0] for r in books.conn.execute(
+        "SELECT amount FROM splits WHERE transaction_id = ? AND account_id = ?",
+        (two, savings))) == [-300, -200]
+
+
+def test_move_rules(books):
+    savings = add_account(books.conn, "Savings", "asset", "savings")
+    closed = add_account(books.conn, "Closed", "asset", "checking", archived=True)
+    transfer = add_transaction(books.conn, "2026-01-09", (books.checking, -1000),
+                               (books.visa, 1000))
+    for txn, to, message in [
+            (books.food, books.groceries, "is a category"),
+            (books.food, closed, "is archived"),
+            (books.food, books.checking, "already in"),
+            (transfer, books.visa, "already uses 'Visa'"),
+            (books.paycheck, savings, "reconciled cannot be moved")]:
+        with pytest.raises(LedgerError, match=message):
+            move(books, txn, to)
+    books.conn.execute("UPDATE splits SET cleared = 'reconciled' WHERE transaction_id = ?"
+                       " AND account_id = ?", (transfer, books.visa))
+    with pytest.raises(LedgerError, match="reconciled in another account"):
+        move(books, transfer, savings)
+    with pytest.raises(NotFound):
+        move(books, books.card, savings)  # not in Checking
+    with pytest.raises(NotFound):
+        move(books, books.food, 9999)
+    assert books.splits(books.food)[books.checking] == (-5000, "uncleared")
+
+
 def add(books, account=None, **fields):
     return ledger.create_transaction(books.conn, account or books.checking,
                                      TransactionChange(**fields), books.ident)

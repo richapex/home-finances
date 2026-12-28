@@ -71,6 +71,21 @@
 
   <datalist id="payee-list"></datalist>
   <datalist id="category-list"></datalist>
+  <div id="row-menu" class="menu" role="menu" tabindex="-1" hidden></div>
+  <dialog id="move-dialog" class="dialog">
+    <form method="dialog">
+      <h3>Move to another account</h3>
+      <p id="move-what" class="muted"></p>
+      <label>Account <select id="move-to"></select></label>
+      <p class="muted small">Only this account's side moves; the category and amount
+        stay. The transaction starts uncleared in its new account.</p>
+      <div class="dialog-buttons">
+        <!-- Move comes first so that Enter chooses it; the CSS puts it on the right. -->
+        <button type="submit" value="move" class="primary">Move</button>
+        <button type="submit" value="cancel">Cancel</button>
+      </div>
+    </form>
+  </dialog>
   <div id="toast" class="toast" role="alert" hidden></div>
 </body>
 </html>

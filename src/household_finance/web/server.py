@@ -51,6 +51,24 @@ class NewTransaction(BaseModel):
     cleared: str = "uncleared"
 
 
+class TransactionMove(BaseModel):
+    """Move account_id's side of a transaction to to_account_id."""
+    account_id: int
+    to_account_id: int
+
+
+def require_json(request: Request) -> None:
+    """Refuse a POST that is not application/json.
+
+    A page on another site can send a plain form POST without the browser
+    asking first. It cannot send application/json without a CORS preflight,
+    which this server never approves. Use this on a POST that takes no body.
+    """
+    content_type = request.headers.get("content-type", "")
+    if content_type.split(";")[0].strip().lower() != "application/json":
+        raise HTTPException(415, "Content-Type must be application/json")
+
+
 def create_app(db_path: str | Path, api_docs: bool = False) -> FastAPI:
     """Build the application for the database at db_path.
 
@@ -87,7 +105,9 @@ def create_app(db_path: str | Path, api_docs: bool = False) -> FastAPI:
         return response
 
     def get_conn() -> Iterator[sqlite3.Connection]:
-        conn = db.connect(db_path, create=False)
+        # FastAPI may open the connection on one worker thread and run the
+        # endpoint on another. Only this request uses it, one step at a time.
+        conn = db.connect(db_path, create=False, check_same_thread=False)
         try:
             yield conn
         finally:
@@ -97,14 +117,8 @@ def create_app(db_path: str | Path, api_docs: bool = False) -> FastAPI:
     def status() -> dict[str, str]:
         return {"status": "ok"}
 
-    @app.post("/api/shutdown")
-    def shutdown(request: Request) -> dict[str, bool]:
-        # A page on another site can send a plain form POST here without the
-        # browser asking first. It cannot send application/json without a
-        # CORS preflight, which this server never approves.
-        content_type = request.headers.get("content-type", "")
-        if content_type.split(";")[0].strip().lower() != "application/json":
-            raise HTTPException(415, "Content-Type must be application/json")
+    @app.post("/api/shutdown", dependencies=[Depends(require_json)])
+    def shutdown() -> dict[str, bool]:
         if app.state.shutdown is None:
             raise HTTPException(503, "This server cannot be stopped from the browser.")
         app.state.shutdown()
@@ -151,6 +165,40 @@ def create_app(db_path: str | Path, api_docs: bool = False) -> FastAPI:
         try:
             ledger.update_transaction(conn, txn_id, patch.account_id,
                                       ledger.TransactionChange(**fields), ident)
+        except ledger.NotFound as e:
+            raise HTTPException(404, str(e)) from None
+        except ledger.LedgerError as e:
+            raise HTTPException(409, str(e)) from None
+        return {"ok": True}
+
+    @app.post("/api/transactions/{txn_id}/duplicate", status_code=201,
+              dependencies=[Depends(require_json)])
+    def duplicate_transaction(txn_id: int,
+                              conn: sqlite3.Connection = Depends(get_conn)) -> dict:
+        try:
+            new_id = ledger.duplicate_transaction(conn, txn_id, ident)
+        except ledger.NotFound as e:
+            raise HTTPException(404, str(e)) from None
+        except ledger.LedgerError as e:
+            raise HTTPException(409, str(e)) from None
+        return {"id": new_id}
+
+    @app.post("/api/transactions/{txn_id}/move")
+    def move_transaction(txn_id: int, move: TransactionMove,
+                         conn: sqlite3.Connection = Depends(get_conn)) -> dict:
+        try:
+            ledger.move_transaction(conn, txn_id, move.account_id, move.to_account_id, ident)
+        except ledger.NotFound as e:
+            raise HTTPException(404, str(e)) from None
+        except ledger.LedgerError as e:
+            raise HTTPException(409, str(e)) from None
+        return {"ok": True}
+
+    @app.delete("/api/transactions/{txn_id}")
+    def delete_transaction(txn_id: int,
+                           conn: sqlite3.Connection = Depends(get_conn)) -> dict:
+        try:
+            ledger.delete_transaction(conn, txn_id, ident)
         except ledger.NotFound as e:
             raise HTTPException(404, str(e)) from None
         except ledger.LedgerError as e:

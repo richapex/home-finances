@@ -236,6 +236,65 @@ body {
 .r .cell input { text-align: right; }
 .bal { padding-right: 0.65rem !important; }
 
+/* ---- right-click menu on a register row ---- */
+.register tbody.txn.menu-open { background: var(--accent-bg); }
+.menu {
+  position: fixed;
+  z-index: 20;
+  min-width: 11rem;
+  padding: 0.25rem 0;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  box-shadow: 0 4px 16px rgb(0 0 0 / 0.2);
+}
+.menu button {
+  display: block;
+  width: 100%;
+  padding: 0.3rem 1rem;
+  border: 0;
+  background: none;
+  color: var(--fg);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.menu button:hover:not(:disabled), .menu button:focus-visible {
+  background: var(--accent-bg);
+  outline: none;
+}
+.menu button:disabled { color: var(--muted); opacity: 0.6; cursor: default; }
+.menu hr { margin: 0.25rem 0; border: 0; border-top: 1px solid var(--border); }
+
+/* ---- dialogs ---- */
+.dialog {
+  min-width: 24rem;
+  max-width: 32rem;
+  padding: 1rem 1.25rem;
+  color: var(--fg);
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  box-shadow: 0 8px 32px rgb(0 0 0 / 0.3);
+}
+.dialog::backdrop { background: rgb(0 0 0 / 0.25); }
+.dialog h3 { margin: 0 0 0.5rem; font-size: 1.05rem; }
+.dialog label { display: grid; gap: 0.25rem; margin: 0.75rem 0; }
+.dialog select { font: inherit; padding: 0.25rem; color: var(--fg); background: var(--card);
+                 border: 1px solid var(--border); border-radius: 4px; }
+.dialog .small { font-size: 0.85rem; }
+.dialog-buttons { display: flex; flex-direction: row-reverse; gap: 0.5rem; margin-top: 1rem; }
+.dialog-buttons button {
+  font: inherit;
+  padding: 0.3rem 1rem;
+  color: var(--fg);
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  cursor: pointer;
+}
+.dialog-buttons button.primary { color: #fff; background: var(--accent); border-color: var(--accent); }
+
 /* ---- messages ---- */
 .toast {
   position: fixed;
@@ -250,3 +309,5 @@ body {
   color: #fff;
   box-shadow: 0 4px 16px rgb(0 0 0 / 0.25);
 }
+.toast.info { background: var(--accent); }
+@media (prefers-color-scheme: dark) { .toast.info { color: #10161f; } }

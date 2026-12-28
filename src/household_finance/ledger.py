@@ -22,6 +22,26 @@ Rules for changing a transaction from a register:
   happens only there. A split that stops being reconciled leaves its
   reconciliation.
 
+Deleting a transaction removes all of its splits, so a transfer leaves both
+registers. A transaction reconciled in an account cannot be deleted: that
+would change a balance already agreed with a statement. On the primary, take
+the R off first. A deletion on a secondary installation is not exported, so
+the transaction returns with the next copy of the primary's database
+(docs/design-notes.md: deletions do not propagate).
+
+Duplicating a transaction copies everything about it (date, payee, check
+number, memo, and every split with its amount, memo and tags) except the
+cleared status: the copy is uncleared everywhere. A transaction that uses an
+archived account cannot be duplicated, since that would add to the archived
+account.
+
+Moving a transaction moves only this register's side of it to another real
+account: a payment from Checking becomes a charge on the Visa card, with the
+same category and amount. The moved side starts uncleared in its new
+account. A transaction reconciled in an account cannot be moved (the same
+lock as changing its category), and it cannot be moved to an archived
+account, to an account it already uses, or to a category.
+
 A new transaction is entered in the blank row at the end of a register. It has
 two splits: one in the register's account and one in the category (or, for a
 transfer, the other account). No category means the system Uncategorized
@@ -370,6 +390,115 @@ def update_transaction(conn: sqlite3.Connection, txn_id: int, account_id: int,
         write_audit(conn, context="ui", table="transactions", row_id=txn_id,
                     row_uuid=txn["uuid"], action="update", user_id=ident.user_id,
                     installation_id=ident.installation_id, old=old, new=new)
+
+
+# -- deleting a transaction ------------------------------------------------------
+
+def delete_transaction(conn: sqlite3.Connection, txn_id: int, ident: Identity) -> None:
+    """Delete a transaction and all of its splits, unless it is reconciled."""
+    with transaction(conn):
+        txn = conn.execute("SELECT id, uuid FROM transactions WHERE id = ?",
+                           (txn_id,)).fetchone()
+        if txn is None:
+            raise NotFound(f"no transaction with id {txn_id}")
+        splits = conn.execute(
+            "SELECT s.cleared, a.kind FROM splits s JOIN accounts a ON a.id = s.account_id"
+            " WHERE s.transaction_id = ?", (txn_id,)).fetchall()
+        if _locks(splits):
+            raise LedgerError("a reconciled transaction cannot be deleted; "
+                              "take off the R first")
+        old = transaction_snapshot(conn, txn_id)
+        # Splits, their tags and attachment records go with it (ON DELETE CASCADE).
+        conn.execute("DELETE FROM transactions WHERE id = ?", (txn_id,))
+        write_audit(conn, context="ui", table="transactions", row_id=txn_id,
+                    row_uuid=txn["uuid"], action="delete", user_id=ident.user_id,
+                    installation_id=ident.installation_id, old=old)
+
+
+# -- duplicating and moving a transaction ----------------------------------------
+
+def duplicate_transaction(conn: sqlite3.Connection, txn_id: int, ident: Identity) -> int:
+    """Copy a transaction, uncleared, on the same date. Returns the copy's id."""
+    with transaction(conn):
+        txn = conn.execute("SELECT * FROM transactions WHERE id = ?", (txn_id,)).fetchone()
+        if txn is None:
+            raise NotFound(f"no transaction with id {txn_id}")
+        splits = conn.execute(
+            "SELECT s.*, p.path, p.is_archived FROM splits s"
+            "  JOIN v_account_paths p ON p.id = s.account_id"
+            " WHERE s.transaction_id = ? ORDER BY s.sort_order, s.id", (txn_id,)).fetchall()
+        archived = [s["path"] for s in splits if s["is_archived"]]
+        if archived:
+            raise LedgerError(f"'{archived[0]}' is archived; "
+                              "a transaction that uses it cannot be duplicated")
+        row_uuid = new_uuid()
+        now = utc_now()
+        # Not copied: where it came from (import, schedule) and who made it.
+        new_id = conn.execute(
+            "INSERT INTO transactions (uuid, txn_date, payee_id, check_number, memo,"
+            " origin_installation_id, created_by, created_at, updated_by, updated_at)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (row_uuid, txn["txn_date"], txn["payee_id"], txn["check_number"], txn["memo"],
+             ident.installation_id, ident.user_id, now, ident.user_id, now)).lastrowid
+        for s in splits:
+            split_id = conn.execute(
+                "INSERT INTO splits (uuid, transaction_id, account_id, txn_date, amount,"
+                " memo, cleared, sort_order) VALUES (?, ?, ?, ?, ?, ?, 'uncleared', ?)",
+                (new_uuid(), new_id, s["account_id"], s["txn_date"], s["amount"], s["memo"],
+                 s["sort_order"])).lastrowid
+            conn.execute("INSERT INTO split_tags (split_id, tag_id)"
+                         " SELECT ?, tag_id FROM split_tags WHERE split_id = ?",
+                         (split_id, s["id"]))
+        write_audit(conn, context="ui", table="transactions", row_id=new_id,
+                    row_uuid=row_uuid, action="insert", user_id=ident.user_id,
+                    installation_id=ident.installation_id,
+                    new=transaction_snapshot(conn, new_id))
+    return new_id
+
+
+def move_transaction(conn: sqlite3.Connection, txn_id: int, account_id: int,
+                     to_account_id: int, ident: Identity) -> None:
+    """Move account_id's side of a transaction to to_account_id."""
+    with transaction(conn):
+        txn = conn.execute("SELECT id, uuid FROM transactions WHERE id = ?",
+                           (txn_id,)).fetchone()
+        if txn is None:
+            raise NotFound(f"no transaction with id {txn_id}")
+        splits = conn.execute(
+            "SELECT s.id, s.account_id, s.cleared, a.kind FROM splits s"
+            " JOIN accounts a ON a.id = s.account_id WHERE s.transaction_id = ?",
+            (txn_id,)).fetchall()
+        if not any(s["account_id"] == account_id for s in splits):
+            raise NotFound(f"transaction {txn_id} is not in account {account_id}")
+        target = conn.execute(
+            "SELECT id, path, kind, is_archived FROM v_account_paths WHERE id = ?",
+            (to_account_id,)).fetchone()
+        if target is None:
+            raise NotFound(f"no account with id {to_account_id}")
+        if target["kind"] not in REAL_KINDS:
+            raise LedgerError(f"'{target['path']}' is a category, not an account")
+        if target["is_archived"]:
+            raise LedgerError(f"'{target['path']}' is archived")
+        if target["id"] == account_id:
+            raise LedgerError(f"the transaction is already in '{target['path']}'")
+        if any(s["account_id"] == target["id"] for s in splits):
+            raise LedgerError(f"the transaction already uses '{target['path']}'; "
+                              "a transaction cannot transfer to its own account")
+        if _locks(splits):
+            here = any(s["cleared"] == "reconciled" and s["account_id"] == account_id
+                       for s in splits)
+            raise LedgerError("a transaction reconciled" + ("" if here else " in another account")
+                              + " cannot be moved")
+        old = transaction_snapshot(conn, txn_id)
+        conn.execute(
+            "UPDATE splits SET account_id = ?, cleared = 'uncleared', reconciliation_id = NULL"
+            " WHERE transaction_id = ? AND account_id = ?", (target["id"], txn_id, account_id))
+        conn.execute("UPDATE transactions SET updated_by = ?, updated_at = ? WHERE id = ?",
+                     (ident.user_id, utc_now(), txn_id))
+        write_audit(conn, context="ui", table="transactions", row_id=txn_id,
+                    row_uuid=txn["uuid"], action="update", user_id=ident.user_id,
+                    installation_id=ident.installation_id, old=old,
+                    new=transaction_snapshot(conn, txn_id))
 
 
 # -- adding a transaction --------------------------------------------------------

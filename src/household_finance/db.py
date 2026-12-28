@@ -16,15 +16,19 @@ class SchemaVersionError(RuntimeError):
     pass
 
 
-def connect(path: str | Path, create: bool = True) -> sqlite3.Connection:
+def connect(path: str | Path, create: bool = True,
+            check_same_thread: bool = True) -> sqlite3.Connection:
     """Open the database, creating the schema if the file is new or empty.
 
     The connection is in autocommit mode; group changes with transaction().
+    check_same_thread=False lets another thread use the connection, for a
+    caller that makes sure only one thread uses it at a time.
     """
     path_str = str(path)
     if not create and path_str != ":memory:" and not Path(path_str).exists():
         raise FileNotFoundError(path_str)
-    conn = sqlite3.connect(path_str, isolation_level=None)
+    conn = sqlite3.connect(path_str, isolation_level=None,
+                           check_same_thread=check_same_thread)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
     conn.execute("PRAGMA busy_timeout = 5000")
