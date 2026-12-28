@@ -311,3 +311,140 @@ body {
 }
 .toast.info { background: var(--accent); }
 @media (prefers-color-scheme: dark) { .toast.info { color: #10161f; } }
+
+/* ---- budget ledger (budget.js) ---- */
+.small { font-size: 0.85rem; }
+.w-toggle { width: 2rem; }
+.w-kind { width: 9rem; }
+.w-btn { width: 6.5rem; }
+.budget-schedules {
+  background: var(--card);
+  border-bottom: 2px solid var(--border);
+}
+.budget-section-head {
+  display: flex;
+  align-items: baseline;
+  gap: 0.75rem;
+  padding: 0.5rem 1rem 0.25rem;
+}
+.budget-section-head h3 { margin: 0; font-size: 0.95rem; }
+.budget-section-head .small-btn { margin-left: auto; }
+.small-btn, .linkish {
+  font: inherit;
+  color: var(--fg);
+  cursor: pointer;
+}
+.small-btn {
+  font-size: 0.85rem;
+  padding: 0.15rem 0.7rem;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+}
+.small-btn:hover { border-color: var(--accent); }
+.linkish {
+  display: block;
+  width: 100%;
+  padding: 0 0.25rem;
+  line-height: 1.6em;
+  text-align: left;
+  background: none;
+  border: 0;
+  border-radius: 3px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.linkish:hover { background: var(--hover); outline: 1px solid var(--border); }
+.budget-schedules-scroll { max-height: 38vh; overflow: auto; }
+
+.budget tbody.bowner { border-bottom: 1px solid var(--border); }
+.budget tbody.bowner:nth-of-type(even) { background: var(--stripe); }
+.budget tbody.bowner.open { background: var(--card); }
+.budget tbody.bowner.open tr.head { background: var(--accent-bg); }
+.budget tbody.bowner.inactive tr.head { color: var(--muted); }
+.budget tbody.bowner.draft { background: var(--edit-bg); border-top: 2px solid var(--border); }
+.budget tbody.bowner.flash, .budget tr.line.flash { animation: flash 1.2s ease-out; }
+.budget tbody.bowner.menu-open, .budget tr.line.menu-open { background: var(--accent-bg); }
+.budget td { padding: 0.1rem 0.15rem; vertical-align: middle; }
+.budget tr.line td { font-size: 0.9rem; }
+.budget tr.line.draft { background: var(--edit-bg); }
+.budget .draft .cell:empty::before {
+  content: attr(data-placeholder);
+  color: var(--muted);
+  opacity: 0.6;
+}
+.budget .desc { display: flex; align-items: center; gap: 0.5rem; min-width: 0; }
+.budget .desc .cat { flex: 1 1 55%; min-width: 0; }
+.budget tr.line .desc { padding-left: 1.25rem; }
+.budget .desc .memo { flex: 1 1 45%; min-width: 0; color: var(--muted); }
+.budget .desc .count { flex: none; font-size: 0.85rem; white-space: nowrap; }
+.budget .cell.archived { font-style: italic; color: var(--muted); }
+.budget .cell.due { color: var(--negative); font-weight: 600; }
+.budget select.kind {
+  width: 100%;
+  font: inherit;
+  font-size: 0.9rem;
+  color: inherit;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 3px;
+}
+.budget select.kind:hover:not(:disabled) { border-color: var(--border); }
+.budget select.kind:disabled { appearance: none; opacity: 1; }
+.btoggle {
+  width: 1.6rem;
+  font: inherit;
+  color: var(--muted);
+  background: none;
+  border: 0;
+  border-radius: 3px;
+  cursor: pointer;
+}
+.btoggle:hover { color: var(--accent); background: var(--hover); }
+
+.dialog input[type="text"], .dialog input[type="number"] {
+  font: inherit;
+  padding: 0.25rem 0.4rem;
+  color: var(--fg);
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+}
+.dialog-row { display: grid; grid-template-columns: 1fr 1fr; gap: 0.75rem; }
+.dialog-row label { margin: 0.5rem 0; }
+.dialog label.check { display: flex; gap: 0.5rem; align-items: center; margin: 0.4rem 0; }
+.dialog-error { color: var(--negative); margin: 0.5rem 0 0; }
+
+/* ---- split lines in a register (splits.js) ---- */
+.split-btn {
+  font: inherit;
+  font-size: 0.78rem;
+  padding: 0 0.35rem;
+  color: var(--muted);
+  background: none;
+  border: 1px solid transparent;
+  border-radius: 3px;
+  cursor: pointer;
+  opacity: 0;
+}
+/* Shown on a split transaction, on the open one, and on the row under the pointer. */
+.split-btn.has, .split-btn.open, .split-btn:focus-visible,
+.register tbody.txn:hover .split-btn { opacity: 1; }
+.split-btn:hover { color: var(--accent); border-color: var(--border); }
+.split-btn.open { color: var(--accent); font-weight: 600; }
+.cell.split.locked { cursor: pointer; }
+.register tbody.txn:has(.split-btn.open) { box-shadow: inset 3px 0 0 var(--accent); }
+.register tr.sl td { padding: 0 0.15rem; font-size: 0.88rem; }
+.register tr.sl:last-child td { padding-bottom: 0.3rem; }
+.register tr.sl .desc { display: flex; align-items: center; gap: 0.5rem; min-width: 0;
+                        padding-left: 1.25rem; }
+.register tr.sl .desc .cat { flex: 1 1 55%; min-width: 0; }
+.register tr.sl .desc .memo { flex: 1 1 45%; min-width: 0; color: var(--muted); }
+.register tr.sl .cell.archived { font-style: italic; color: var(--muted); }
+.register tr.sl.draft .cell:empty::before {
+  content: attr(data-placeholder);
+  color: var(--muted);
+  opacity: 0.6;
+}
+.register tr.sl.menu-open { background: var(--accent-bg); }

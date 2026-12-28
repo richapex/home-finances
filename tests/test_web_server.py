@@ -186,3 +186,99 @@ def test_post_new_transaction(books, client):
     assert resp.status_code == 409 and "Nope" in resp.json()["detail"]
     resp = client.post("/api/accounts/9999/transactions", json={"date": "2/3/2026"})
     assert resp.status_code == 404
+
+
+# The client comes first in these tests, so the server's installation is the
+# primary (the first one in the database) and may change the budget.
+
+def test_budget_entries_api(client, books):
+    resp = client.post("/api/budget/entries",
+                       json={"date": "1/31/2026", "kind": "allocation", "memo": "January",
+                             "category": "Groceries", "amount": "410"})
+    assert resp.status_code == 201
+    entry = resp.json()["id"]
+    resp = client.post(f"/api/budget/entries/{entry}/lines",
+                       json={"category": "Salary", "amount": "5000"})
+    assert resp.status_code == 201
+    line = resp.json()["id"]
+    assert client.patch(f"/api/budget/entry-lines/{line}",
+                        json={"amount": "4,000"}).status_code == 200
+    assert client.patch(f"/api/budget/entries/{entry}",
+                        json={"memo": "Jan"}).status_code == 200
+    page = client.get("/api/budget/entries").json()
+    assert page["total"] == 1
+    row = page["rows"][0]
+    assert (row["memo"], row["income"], row["spending"]) == ("Jan", 400000, 41000)
+    resp = client.post(f"/api/budget/entries/{entry}/duplicate", json={})
+    assert resp.status_code == 201
+    copy = resp.json()["id"]
+    assert client.delete(f"/api/budget/entry-lines/{line}").status_code == 200
+    resp = client.delete(f"/api/budget/entry-lines/{row['lines'][0]['id']}")
+    assert resp.status_code == 409 and "only line" in resp.json()["detail"]
+    assert client.delete(f"/api/budget/entries/{copy}").status_code == 200
+    assert client.delete(f"/api/budget/entries/{copy}").status_code == 404
+    resp = client.post("/api/budget/entries", json={"date": "1/31/2026", "category": "Checking",
+                                                    "amount": "1"})
+    assert resp.status_code == 409
+    cats = client.get("/api/choices").json()["budget_categories"]
+    assert {"path": "Salary", "kind": "income"} in cats
+
+
+def test_budget_schedules_api(client, books):
+    entry = client.post("/api/budget/entries",
+                        json={"date": "1/31/2026", "category": "Groceries",
+                              "amount": "410"}).json()["id"]
+    resp = client.post("/api/budget/schedules",
+                       json={"name": "Monthly budget", "next_due_date": "2/28/2026",
+                             "from_entry_id": entry})
+    assert resp.status_code == 201
+    sched = resp.json()["id"]
+    resp = client.post(f"/api/budget/schedules/{sched}/lines",
+                       json={"category": "Auto", "amount": "100"})
+    assert resp.status_code == 201
+    resp = client.post(f"/api/budget/schedules/{sched}/lines",
+                       json={"category": "Auto", "amount": "1"})
+    assert resp.status_code == 409
+    assert client.patch(f"/api/budget/schedules/{sched}",
+                        json={"auto_enter": False, "frequency": "annually"}).status_code == 200
+    [s] = client.get("/api/budget/schedules").json()
+    assert (s["frequency"], s["auto_enter"]) == ("annually", False)
+    assert [ln["category"] for ln in s["lines"]] == ["Groceries", "Auto"]
+    assert client.patch(f"/api/budget/schedule-lines/{s['lines'][1]['id']}",
+                        json={"amount": "90"}).status_code == 200
+    assert client.delete(f"/api/budget/schedule-lines/{s['lines'][1]['id']}").status_code == 200
+    assert client.delete(f"/api/budget/schedules/{sched}").status_code == 200
+    assert client.get("/api/budget/schedules").json() == []
+
+
+def test_budget_duplicate_refuses_a_plain_form_post(client, books):
+    resp = client.post("/api/budget/entries/1/duplicate", data={"x": "1"})
+    assert resp.status_code == 415
+
+
+def test_satellite_cannot_change_the_budget(books, client):
+    # books came first, so its installation is the primary and the server's is not.
+    resp = client.post("/api/budget/entries",
+                       json={"date": "1/31/2026", "category": "Groceries", "amount": "1"})
+    assert resp.status_code == 409 and "primary" in resp.json()["detail"]
+
+
+def test_split_editor_api(books, client):
+    resp = client.post(f"/api/transactions/{books.food}/splits",
+                       json={"account_id": books.checking, "category": "Auto", "payment": "20"})
+    assert resp.status_code == 201
+    split = resp.json()["id"]
+    assert books.splits(books.food)[books.checking] == (-7000, "uncleared")
+    assert client.patch(f"/api/splits/{split}",
+                        json={"account_id": books.checking, "payment": "30"}).status_code == 200
+    assert books.splits(books.food)[books.checking] == (-8000, "uncleared")
+    assert client.delete(f"/api/splits/{split}?account_id={books.checking}").status_code == 200
+    assert books.splits(books.food)[books.checking] == (-5000, "uncleared")
+    resp = client.patch(f"/api/splits/{split}", json={"account_id": books.checking, "memo": "x"})
+    assert resp.status_code == 404
+    resp = client.post(f"/api/accounts/{books.checking}/transactions",
+                       json={"date": "2/3/2026", "splits": [
+                           {"category": "Groceries", "payment": "10"},
+                           {"category": "Auto", "payment": "5", "memo": "oil"}]})
+    assert resp.status_code == 201
+    assert books.splits(resp.json()["id"])[books.checking] == (-1500, "uncleared")

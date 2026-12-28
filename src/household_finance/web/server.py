@@ -21,7 +21,7 @@ from fastapi.middleware.trustedhost import TrustedHostMiddleware
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from .. import db, identity, ledger
+from .. import budget, db, identity, ledger
 
 HOST = "127.0.0.1"
 
@@ -39,8 +39,22 @@ class TransactionPatch(BaseModel):
     cleared: str | None = None
 
 
+class SplitLine(BaseModel):
+    """A split line; payment and deposit are its effect on the register's
+    account. Omitted fields are unchanged."""
+    category: str | None = None
+    memo: str | None = None
+    payment: str | None = None
+    deposit: str | None = None
+
+
+class SplitPatch(SplitLine):
+    account_id: int   # whose register the line is seen from
+
+
 class NewTransaction(BaseModel):
-    """What was typed into the blank row at the end of a register."""
+    """What was typed into the blank row at the end of a register. With
+    splits, category, payment and deposit are not used."""
     date: str
     check_number: str = ""
     payee: str = ""
@@ -49,12 +63,51 @@ class NewTransaction(BaseModel):
     payment: str = ""
     deposit: str = ""
     cleared: str = "uncleared"
+    splits: list[SplitLine] = []
 
 
 class TransactionMove(BaseModel):
     """Move account_id's side of a transaction to to_account_id."""
     account_id: int
     to_account_id: int
+
+
+class BudgetEntryPatch(BaseModel):
+    date: str | None = None
+    kind: str | None = None
+    memo: str | None = None
+
+
+class NewBudgetEntry(BaseModel):
+    """A new entry and its first line."""
+    date: str
+    kind: str = "adjustment"
+    memo: str = ""
+    category: str = ""
+    amount: str = ""
+    line_memo: str = ""
+
+
+class BudgetLine(BaseModel):
+    """A budget line; amounts are as shown (how much is budgeted)."""
+    category: str | None = None
+    amount: str | None = None
+    memo: str | None = None
+
+
+class BudgetSchedule(BaseModel):
+    name: str | None = None
+    memo: str | None = None
+    frequency: str | None = None
+    interval_count: int | None = None
+    next_due_date: str | None = None
+    end_date: str | None = None
+    auto_enter: bool | None = None
+    is_active: bool | None = None
+
+
+class NewBudgetSchedule(BudgetSchedule):
+    from_entry_id: int | None = None
 
 
 def require_json(request: Request) -> None:
@@ -135,7 +188,8 @@ def create_app(db_path: str | Path, api_docs: bool = False) -> FastAPI:
 
     @app.get("/api/choices")
     def choices(conn: sqlite3.Connection = Depends(get_conn)) -> dict:
-        return ledger.entry_choices(conn)
+        return ledger.entry_choices(conn) | {
+            "budget_categories": budget.budget_categories(conn)}
 
     @app.get("/api/accounts/{account_id}/register")
     def register(account_id: int, limit: int = Query(500, ge=1, le=100_000),
@@ -151,7 +205,9 @@ def create_app(db_path: str | Path, api_docs: bool = False) -> FastAPI:
                            conn: sqlite3.Connection = Depends(get_conn)) -> dict:
         try:
             txn_id = ledger.create_transaction(
-                conn, account_id, ledger.TransactionChange(**entry.model_dump()), ident)
+                conn, account_id,
+                ledger.TransactionChange(**entry.model_dump(exclude={"splits"})), ident,
+                [ledger.SplitChange(**ln.model_dump()) for ln in entry.splits])
         except ledger.NotFound as e:
             raise HTTPException(404, str(e)) from None
         except ledger.LedgerError as e:
@@ -204,6 +260,119 @@ def create_app(db_path: str | Path, api_docs: bool = False) -> FastAPI:
         except ledger.LedgerError as e:
             raise HTTPException(409, str(e)) from None
         return {"ok": True}
+
+    def call(fn, *args):
+        """Call a ledger or budget function, turning its errors into HTTP ones."""
+        try:
+            return fn(*args)
+        except ledger.NotFound as e:
+            raise HTTPException(404, str(e)) from None
+        except ledger.LedgerError as e:
+            raise HTTPException(409, str(e)) from None
+
+    # -- split editor ------------------------------------------------------------
+
+    @app.post("/api/transactions/{txn_id}/splits", status_code=201)
+    def add_split(txn_id: int, line: SplitPatch,
+                  conn: sqlite3.Connection = Depends(get_conn)) -> dict:
+        return {"id": call(ledger.add_split, conn, txn_id, line.account_id,
+                          ledger.SplitChange(**line.model_dump(exclude={"account_id"})),
+                          ident)}
+
+    @app.patch("/api/splits/{split_id}")
+    def update_split(split_id: int, line: SplitPatch,
+                     conn: sqlite3.Connection = Depends(get_conn)) -> dict:
+        call(ledger.update_split, conn, split_id, line.account_id,
+            ledger.SplitChange(**line.model_dump(exclude={"account_id"})), ident)
+        return {"ok": True}
+
+    @app.delete("/api/splits/{split_id}")
+    def delete_split(split_id: int, account_id: int,
+                     conn: sqlite3.Connection = Depends(get_conn)) -> dict:
+        call(ledger.delete_split, conn, split_id, account_id, ident)
+        return {"ok": True}
+
+    # -- budget ledger and budget schedules ------------------------------------
+
+    @app.get("/api/budget/entries")
+    def budget_entries(limit: int = Query(200, ge=1, le=100_000),
+                       offset: int = Query(0, ge=0),
+                       conn: sqlite3.Connection = Depends(get_conn)) -> dict:
+        return budget.list_entries(conn, limit=limit, offset=offset)
+
+    @app.post("/api/budget/entries", status_code=201)
+    def create_budget_entry(entry: NewBudgetEntry,
+                            conn: sqlite3.Connection = Depends(get_conn)) -> dict:
+        return {"id": call(budget.create_entry, conn,
+                          budget.EntryChange(entry.date, entry.kind, entry.memo),
+                          budget.LineChange(entry.category, entry.amount, entry.line_memo),
+                          ident)}
+
+    @app.patch("/api/budget/entries/{entry_id}")
+    def update_budget_entry(entry_id: int, patch: BudgetEntryPatch,
+                            conn: sqlite3.Connection = Depends(get_conn)) -> dict:
+        call(budget.update_entry, conn, entry_id, budget.EntryChange(**patch.model_dump()),
+            ident)
+        return {"ok": True}
+
+    @app.delete("/api/budget/entries/{entry_id}")
+    def delete_budget_entry(entry_id: int,
+                            conn: sqlite3.Connection = Depends(get_conn)) -> dict:
+        call(budget.delete_entry, conn, entry_id, ident)
+        return {"ok": True}
+
+    @app.post("/api/budget/entries/{entry_id}/duplicate", status_code=201,
+              dependencies=[Depends(require_json)])
+    def duplicate_budget_entry(entry_id: int,
+                               conn: sqlite3.Connection = Depends(get_conn)) -> dict:
+        return {"id": call(budget.duplicate_entry, conn, entry_id, ident)}
+
+    @app.get("/api/budget/schedules")
+    def budget_schedules(conn: sqlite3.Connection = Depends(get_conn)) -> list[dict]:
+        return budget.list_schedules(conn)
+
+    @app.post("/api/budget/schedules", status_code=201)
+    def create_budget_schedule(sched: NewBudgetSchedule,
+                               conn: sqlite3.Connection = Depends(get_conn)) -> dict:
+        fields = sched.model_dump(exclude={"from_entry_id"})
+        return call(budget.create_schedule, conn, budget.ScheduleChange(**fields), ident,
+                   sched.from_entry_id)
+
+    @app.patch("/api/budget/schedules/{sched_id}")
+    def update_budget_schedule(sched_id: int, patch: BudgetSchedule,
+                               conn: sqlite3.Connection = Depends(get_conn)) -> dict:
+        call(budget.update_schedule, conn, sched_id,
+            budget.ScheduleChange(**patch.model_dump()), ident)
+        return {"ok": True}
+
+    @app.delete("/api/budget/schedules/{sched_id}")
+    def delete_budget_schedule(sched_id: int,
+                               conn: sqlite3.Connection = Depends(get_conn)) -> dict:
+        call(budget.delete_schedule, conn, sched_id, ident)
+        return {"ok": True}
+
+    # Lines: POST <parents>/{id}/lines adds one; PATCH and DELETE <lines>/{id}.
+    def line_routes(owner: budget.Owner, parents: str, lines: str) -> None:
+        @app.post(parents + "/{owner_id}/lines", status_code=201, name=f"add_{owner.lines}")
+        def add_line(owner_id: int, line: BudgetLine,
+                     conn: sqlite3.Connection = Depends(get_conn)) -> dict:
+            return {"id": call(budget.add_line, conn, owner, owner_id,
+                              budget.LineChange(**line.model_dump()), ident)}
+
+        @app.patch(lines + "/{line_id}", name=f"update_{owner.lines}")
+        def update_line(line_id: int, line: BudgetLine,
+                        conn: sqlite3.Connection = Depends(get_conn)) -> dict:
+            call(budget.update_line, conn, owner, line_id,
+                budget.LineChange(**line.model_dump()), ident)
+            return {"ok": True}
+
+        @app.delete(lines + "/{line_id}", name=f"delete_{owner.lines}")
+        def delete_line(line_id: int, conn: sqlite3.Connection = Depends(get_conn)) -> dict:
+            call(budget.delete_line, conn, owner, line_id, ident)
+            return {"ok": True}
+
+    line_routes(budget.ENTRY, "/api/budget/entries", "/api/budget/entry-lines")
+    line_routes(budget.SCHEDULE, "/api/budget/schedules", "/api/budget/schedule-lines")
 
     # Mounted last so the /api routes above take precedence.
     static_dir = str(resources.files("household_finance.web").joinpath("static"))

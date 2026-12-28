@@ -6,6 +6,8 @@
   <title>Household Finance</title>
   <link rel="stylesheet" href="app.css">
   <script src="app.js" defer></script>
+  <script src="splits.js" defer></script>
+  <script src="budget.js" defer></script>
 </head>
 <body>
   <header class="topbar">
@@ -66,6 +68,55 @@
           </table>
         </div>
       </section>
+
+      <section id="budget-view" class="register-view budget-view" hidden>
+        <div class="register-head">
+          <div>
+            <h2>Budget ledger</h2>
+            <div id="budget-sub" class="muted"></div>
+          </div>
+          <div class="totals muted small" id="budget-note"></div>
+        </div>
+
+        <div class="budget-schedules">
+          <div class="budget-section-head">
+            <h3>Scheduled entries</h3>
+            <span class="muted small">Entered each period when due.</span>
+            <button type="button" id="new-schedule-btn" class="small-btn">New schedule…</button>
+          </div>
+          <div class="budget-schedules-scroll">
+            <table class="register budget" id="schedule-table">
+              <colgroup>
+                <col class="w-toggle"><col class="w-date"><col class="w-kind"><col class="w-desc">
+                <col class="w-amt"><col class="w-amt"><col class="w-btn">
+              </colgroup>
+              <thead>
+                <tr><th></th><th>Next due</th><th>Repeats</th><th>Name / Category · Memo</th>
+                  <th class="r">Income</th><th class="r">Spending</th><th></th></tr>
+              </thead>
+              <tbody id="schedule-empty" hidden>
+                <tr><td colspan="7" class="muted">No budget schedules.</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <div id="budget-scroll" class="register-scroll">
+          <div id="budget-load-earlier" class="load-earlier" hidden>
+            <button type="button" id="budget-load-earlier-btn"></button>
+          </div>
+          <table class="register budget" id="entry-table">
+            <colgroup>
+              <col class="w-toggle"><col class="w-date"><col class="w-kind"><col class="w-desc">
+              <col class="w-amt"><col class="w-amt"><col class="w-btn">
+            </colgroup>
+            <thead>
+              <tr><th></th><th>Date</th><th>Kind</th><th>Memo / Category · Memo</th>
+                <th class="r">Income</th><th class="r">Spending</th><th></th></tr>
+            </thead>
+          </table>
+        </div>
+      </section>
     </main>
   </div>
 
@@ -83,6 +134,44 @@
         <!-- Move comes first so that Enter chooses it; the CSS puts it on the right. -->
         <button type="submit" value="move" class="primary">Move</button>
         <button type="submit" value="cancel">Cancel</button>
+      </div>
+    </form>
+  </dialog>
+  <datalist id="budget-category-list"></datalist>
+  <div id="budget-menu" class="menu" role="menu" tabindex="-1" hidden></div>
+  <dialog id="schedule-dialog" class="dialog">
+    <form id="schedule-form" method="dialog">
+      <h3 id="schedule-title">Schedule settings</h3>
+      <p id="schedule-from" class="muted small" hidden></p>
+      <label>Name <input type="text" id="sched-name" autocomplete="off"></label>
+      <label>Memo for the entries it makes <input type="text" id="sched-memo" autocomplete="off"></label>
+      <div class="dialog-row">
+        <label>Repeats
+          <select id="sched-frequency">
+            <option value="monthly">Monthly</option>
+            <option value="semimonthly">Twice a month</option>
+            <option value="biweekly">Every two weeks</option>
+            <option value="weekly">Weekly</option>
+            <option value="daily">Daily</option>
+            <option value="quarterly">Quarterly</option>
+            <option value="semiannually">Twice a year</option>
+            <option value="annually">Yearly</option>
+            <option value="once">Once</option>
+          </select>
+        </label>
+        <label>Every <input type="number" id="sched-interval" min="1" step="1"></label>
+      </div>
+      <div class="dialog-row">
+        <label>Next due <input type="text" id="sched-next" placeholder="M/D/YYYY" autocomplete="off"></label>
+        <label>Ends <input type="text" id="sched-end" placeholder="Never" autocomplete="off"></label>
+      </div>
+      <label class="check"><input type="checkbox" id="sched-auto">
+        Enter it automatically when due (otherwise, remind me)</label>
+      <label class="check"><input type="checkbox" id="sched-active"> Active</label>
+      <p id="sched-error" class="dialog-error" role="alert" hidden></p>
+      <div class="dialog-buttons">
+        <button type="submit" value="save" class="primary">Save</button>
+        <button type="button" id="sched-cancel">Cancel</button>
       </div>
     </form>
   </dialog>

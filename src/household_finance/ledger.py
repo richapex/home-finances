@@ -11,9 +11,10 @@ Rules for changing a transaction from a register:
   be. The cleared status of a category's split does not lock anything: only
   accounts are reconciled against statements, and the Quicken import gives a
   category's split the status of the account's split.
-* The amount and the category can be changed only on a simple transaction:
-  two splits, one in this account and one in another. A split transaction is
-  shown as "--Split--" and is changed in a split editor (not written yet).
+* The amount and the category can be changed in the register row only on a
+  simple transaction: two splits, one in this account and one in another. A
+  split transaction is shown as "--Split--"; its lines are changed in the
+  split editor (below).
 * A split cannot be moved TO an archived account, or to the register's own
   account.
 * The cleared status (uncleared, cleared or reconciled) can be set by hand
@@ -45,7 +46,25 @@ account, to an account it already uses, or to a category.
 A new transaction is entered in the blank row at the end of a register. It has
 two splits: one in the register's account and one in the category (or, for a
 transfer, the other account). No category means the system Uncategorized
-account. New transactions cannot be added to an archived account.
+account. New transactions cannot be added to an archived account. A new
+transaction may instead be given split lines, as in the split editor.
+
+The split editor (any transaction, opened in its register row):
+
+* From account A's register, a transaction's "anchor" is its first split in
+  A (by sort_order). The editor shows every other split as a line: usually
+  categories and transfers, and, rarely, more splits in A itself (paychecks
+  with two lines to the same 401k account, seen from that account).
+* A line's amount is its effect on A: a line in the Payment column takes
+  money out of A (its split is +amount), one in Deposit puts money in.
+* The anchor is never edited directly: after every change it is set to
+  minus the sum of the lines, so the transaction always balances and the
+  register's amount is the lines' total.
+* Lines can be added, changed and deleted; a transaction keeps at least one
+  line. A line cannot be moved to an archived account or to A itself.
+* A transaction reconciled in an account (the lock above) keeps its lines'
+  amounts and categories; only their memos change, and lines cannot be added
+  or deleted.
 """
 
 from __future__ import annotations
@@ -149,8 +168,8 @@ def register(conn: sqlite3.Connection, account_id: int, limit: int = 500,
             " WHERE t.id IN (SELECT value FROM json_each(?))", (ids,))}
         splits: dict[int, list[sqlite3.Row]] = {}
         for s in conn.execute(
-                "SELECT s.transaction_id, s.account_id, s.amount, s.memo, s.cleared,"
-                "       a.kind FROM splits s JOIN accounts a ON a.id = s.account_id"
+                "SELECT s.id, s.transaction_id, s.account_id, s.amount, s.memo, s.cleared,"
+                "       a.kind, a.is_archived FROM splits s JOIN accounts a ON a.id = s.account_id"
                 " WHERE s.transaction_id IN (SELECT value FROM json_each(?))"
                 " ORDER BY s.sort_order, s.id", (ids,)):
             splits.setdefault(s["transaction_id"], []).append(s)
@@ -177,9 +196,14 @@ def register(conn: sqlite3.Connection, account_id: int, limit: int = 500,
                 "amount": r["amount"], "cleared": cleared, "balance": balance,
                 "simple": simple,
                 "locked": _locks(splits[txn_id]),
-                "splits": [] if simple else [
-                    {"category": _category_label(paths[s["account_id"]], s["kind"]),
-                     "amount": s["amount"], "memo": s["memo"]} for s in splits[txn_id]],
+                # The split editor's lines: every split but the anchor, with
+                # its effect on this account (see the module docstring).
+                "splits": [
+                    {"id": s["id"],
+                     "category": _category_label(paths[s["account_id"]], s["kind"]),
+                     "archived": bool(s["is_archived"]), "amount": -s["amount"],
+                     "memo": s["memo"]}
+                    for s in splits[txn_id] if s["id"] != mine[0]["id"]],
             })
     return {
         "account": {"id": acct["id"], "path": acct["path"], "kind": acct["kind"],
@@ -504,11 +528,14 @@ def move_transaction(conn: sqlite3.Connection, txn_id: int, account_id: int,
 # -- adding a transaction --------------------------------------------------------
 
 def create_transaction(conn: sqlite3.Connection, account_id: int,
-                       entry: TransactionChange, ident: Identity) -> int:
+                       entry: TransactionChange, ident: Identity,
+                       lines: list[SplitChange] | None = None) -> int:
     """Record what was typed into the blank row of account_id's register.
 
-    Empty or missing payment and deposit mean an amount of zero. Returns the
-    new transaction's id.
+    Empty or missing payment and deposit mean an amount of zero. With split
+    lines, the row's category, payment and deposit are not used: the lines
+    give the other splits, and the amount is their total. Returns the new
+    transaction's id.
     """
     with transaction(conn):
         acct = conn.execute(
@@ -523,22 +550,21 @@ def create_transaction(conn: sqlite3.Connection, account_id: int,
             raise LedgerError("a new transaction needs a date")
         txn_date = parse_date(entry.date)
 
-        payment = (entry.payment or "").strip()
-        deposit = (entry.deposit or "").strip()
-        if payment and deposit:
-            raise LedgerError("give a payment or a deposit, not both")
-        amount = -parse_amount(payment) if payment else parse_amount(deposit)
-
-        if (entry.category or "").strip():
-            target = _find_category(conn, entry.category)
-            if target["id"] == account_id:
-                raise LedgerError("a transaction cannot transfer to its own account")
-            if target["is_archived"]:
-                raise LedgerError(f"'{target['path']}' is archived")
-            other_id = target["id"]
+        if lines:
+            # (account, split amount, memo) for each line; the effect on this
+            # account is the opposite of the split's amount.
+            others = [(_line_account(conn, ln.category or "", account_id),
+                       -_line_effect(ln.payment, ln.deposit), (ln.memo or "").strip())
+                      for ln in lines]
+            amount = -sum(a for _, a, _ in others)
         else:
-            other_id = conn.execute("SELECT id FROM accounts WHERE uuid = ?",
-                                    (UNCATEGORIZED_UUID,)).fetchone()["id"]
+            payment = (entry.payment or "").strip()
+            deposit = (entry.deposit or "").strip()
+            if payment and deposit:
+                raise LedgerError("give a payment or a deposit, not both")
+            amount = -parse_amount(payment) if payment else parse_amount(deposit)
+            other_id = _line_account(conn, entry.category or "", account_id)
+            others = [(other_id, -amount, "")]
 
         cleared = entry.cleared or "uncleared"
         _check_cleared(cleared, ident)
@@ -553,15 +579,170 @@ def create_transaction(conn: sqlite3.Connection, account_id: int,
              (entry.check_number or "").strip() or None, (entry.memo or "").strip(),
              ident.installation_id, ident.user_id, now, ident.user_id, now)).lastrowid
         # The other side of a transfer is cleared in its own register.
-        for order, (split_account, split_amount, split_cleared) in enumerate(
-                [(account_id, amount, cleared), (other_id, -amount, "uncleared")]):
+        for order, (split_account, split_amount, split_memo, split_cleared) in enumerate(
+                [(account_id, amount, "", cleared)]
+                + [(a, amt, memo, "uncleared") for a, amt, memo in others]):
             conn.execute(
                 "INSERT INTO splits (uuid, transaction_id, account_id, txn_date, amount,"
-                " cleared, sort_order) VALUES (?, ?, ?, ?, ?, ?, ?)",
-                (new_uuid(), txn_id, split_account, txn_date, split_amount,
+                " memo, cleared, sort_order) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (new_uuid(), txn_id, split_account, txn_date, split_amount, split_memo,
                  split_cleared, order))
         write_audit(conn, context="ui", table="transactions", row_id=txn_id,
                     row_uuid=row_uuid, action="insert", user_id=ident.user_id,
                     installation_id=ident.installation_id,
                     new=transaction_snapshot(conn, txn_id))
     return txn_id
+
+
+# -- the split editor ------------------------------------------------------------
+
+@dataclass
+class SplitChange:
+    """What was typed into a split line. None means unchanged. payment and
+    deposit are the line's effect on the register's account."""
+    category: str | None = None
+    memo: str | None = None
+    payment: str | None = None
+    deposit: str | None = None
+
+
+def _line_account(conn: sqlite3.Connection, text: str, account_id: int,
+                  keep_id: int | None = None) -> int:
+    """The account a line (or a simple transaction's other side) is to use.
+    Empty means Uncategorized. keep_id: the line's current account, which it
+    may keep even if archived or if it is the register's own."""
+    if not text.strip():
+        return conn.execute("SELECT id FROM accounts WHERE uuid = ?",
+                            (UNCATEGORIZED_UUID,)).fetchone()["id"]
+    target = _find_category(conn, text)
+    if target["id"] == keep_id:
+        return target["id"]
+    if target["id"] == account_id:
+        raise LedgerError("a transaction cannot transfer to its own account")
+    if target["is_archived"]:
+        raise LedgerError(f"'{target['path']}' is archived")
+    return target["id"]
+
+
+def _line_effect(payment: str | None, deposit: str | None) -> int:
+    """A new line's effect on the register's account, from what was typed."""
+    payment, deposit = (payment or "").strip(), (deposit or "").strip()
+    if payment and deposit:
+        raise LedgerError("give a payment or a deposit, not both")
+    return -parse_amount(payment) if payment else parse_amount(deposit)
+
+
+def _split_context(conn: sqlite3.Connection, txn_id: int, account_id: int):
+    """(transaction row, its splits, the anchor split) for account_id's register."""
+    txn = conn.execute("SELECT id, uuid, txn_date FROM transactions WHERE id = ?",
+                       (txn_id,)).fetchone()
+    if txn is None:
+        raise NotFound(f"no transaction with id {txn_id}")
+    splits = conn.execute(
+        "SELECT s.id, s.account_id, s.amount, s.memo, s.cleared, s.sort_order, a.kind"
+        "  FROM splits s JOIN accounts a ON a.id = s.account_id"
+        " WHERE s.transaction_id = ? ORDER BY s.sort_order, s.id", (txn_id,)).fetchall()
+    anchor = next((s for s in splits if s["account_id"] == account_id), None)
+    if anchor is None:
+        raise NotFound(f"transaction {txn_id} is not in account {account_id}")
+    return txn, splits, anchor
+
+
+def _finish_split_change(conn: sqlite3.Connection, txn: sqlite3.Row, anchor_id: int,
+                         old: dict, ident: Identity) -> None:
+    """Balance the transaction on its anchor, then record the change."""
+    conn.execute(
+        "UPDATE splits SET amount = -(SELECT COALESCE(SUM(amount), 0) FROM splits"
+        "  WHERE transaction_id = ? AND id <> ?) WHERE id = ?",
+        (txn["id"], anchor_id, anchor_id))
+    new = transaction_snapshot(conn, txn["id"])
+    if new == old:
+        return
+    conn.execute("UPDATE transactions SET updated_by = ?, updated_at = ? WHERE id = ?",
+                 (ident.user_id, utc_now(), txn["id"]))
+    write_audit(conn, context="ui", table="transactions", row_id=txn["id"],
+                row_uuid=txn["uuid"], action="update", user_id=ident.user_id,
+                installation_id=ident.installation_id, old=old, new=new)
+
+
+def _refuse_if_locked(splits: list[sqlite3.Row], what: str) -> None:
+    if _locks(splits):
+        raise LedgerError(f"the transaction is reconciled; its split lines' {what}")
+
+
+def add_split(conn: sqlite3.Connection, txn_id: int, account_id: int, line: SplitChange,
+              ident: Identity) -> int:
+    """Add a line to a transaction, seen from account_id's register."""
+    with transaction(conn):
+        txn, splits, anchor = _split_context(conn, txn_id, account_id)
+        _refuse_if_locked(splits, "cannot be added to or deleted")
+        old = transaction_snapshot(conn, txn_id)
+        other = _line_account(conn, line.category or "", account_id)
+        effect = _line_effect(line.payment, line.deposit)
+        split_id = conn.execute(
+            "INSERT INTO splits (uuid, transaction_id, account_id, txn_date, amount, memo,"
+            " cleared, sort_order) VALUES (?, ?, ?, ?, ?, ?, 'uncleared', ?)",
+            (new_uuid(), txn_id, other, txn["txn_date"], -effect, (line.memo or "").strip(),
+             max(s["sort_order"] for s in splits) + 1)).lastrowid
+        _finish_split_change(conn, txn, anchor["id"], old, ident)
+    return split_id
+
+
+def _line(conn: sqlite3.Connection, split_id: int, account_id: int):
+    row = conn.execute("SELECT transaction_id FROM splits WHERE id = ?",
+                       (split_id,)).fetchone()
+    if row is None:
+        raise NotFound(f"no split with id {split_id}")
+    txn, splits, anchor = _split_context(conn, row["transaction_id"], account_id)
+    if split_id == anchor["id"]:
+        raise LedgerError("this register's own side of the transaction follows its lines; "
+                          "change the lines instead")
+    return txn, splits, anchor, next(s for s in splits if s["id"] == split_id)
+
+
+def update_split(conn: sqlite3.Connection, split_id: int, account_id: int,
+                 change: SplitChange, ident: Identity) -> None:
+    """Change a line of a transaction, seen from account_id's register."""
+    with transaction(conn):
+        txn, splits, anchor, line = _line(conn, split_id, account_id)
+        old = transaction_snapshot(conn, txn["id"])
+        if change.memo is not None:
+            conn.execute("UPDATE splits SET memo = ? WHERE id = ?",
+                         (change.memo.strip(), split_id))
+        if change.category is not None:
+            target = _line_account(conn, change.category, account_id,
+                                   keep_id=line["account_id"])
+            if target != line["account_id"]:
+                _refuse_if_locked(splits, "categories cannot be changed")
+                # A transfer line starts over as uncleared in its new account.
+                conn.execute("UPDATE splits SET account_id = ?, cleared = 'uncleared',"
+                             " reconciliation_id = NULL WHERE id = ?", (target, split_id))
+        if change.payment is not None or change.deposit is not None:
+            if change.payment is not None and change.deposit is not None:
+                raise LedgerError("give a payment or a deposit, not both")
+            current = -line["amount"]  # the line's effect on this account
+            if change.payment is not None:
+                typed = parse_amount(change.payment)
+                # Clearing the empty column changes nothing.
+                effect = -typed if typed or current < 0 else current
+            else:
+                typed = parse_amount(change.deposit)
+                effect = typed if typed or current > 0 else current
+            if effect != current:
+                _refuse_if_locked(splits, "amounts cannot be changed")
+                conn.execute("UPDATE splits SET amount = ? WHERE id = ?", (-effect, split_id))
+        _finish_split_change(conn, txn, anchor["id"], old, ident)
+
+
+def delete_split(conn: sqlite3.Connection, split_id: int, account_id: int,
+                 ident: Identity) -> None:
+    """Delete a line of a transaction, seen from account_id's register."""
+    with transaction(conn):
+        txn, splits, anchor, line = _line(conn, split_id, account_id)
+        _refuse_if_locked(splits, "cannot be added to or deleted")
+        if len(splits) <= 2:
+            raise LedgerError("this is the transaction's only line; change its category "
+                              "instead, or delete the transaction")
+        old = transaction_snapshot(conn, txn["id"])
+        conn.execute("DELETE FROM splits WHERE id = ?", (split_id,))
+        _finish_split_change(conn, txn, anchor["id"], old, ident)

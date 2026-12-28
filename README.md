@@ -9,8 +9,10 @@ and reports. It never connects to banks or cloud services.
 > the QIF importer work from the command line. Implementation details agreed
 > during planning are in [docs/design-notes.md](docs/design-notes.md). The
 > web UI lists the accounts and shows each account's register, where
-> existing transactions can be edited. Entering new transactions, the split
-> editor, budgets and reports are not written yet.
+> transactions can be entered and edited (split transactions inline, under
+> their row), and the budget ledger, where budget entries and budget
+> schedules can be entered and edited. Running budget schedules, budget vs.
+> actual and other reports are not written yet.
 
 ## Goals
 
@@ -113,9 +115,10 @@ src/household_finance/
   schema.sql       SQLite schema, version 3
   db.py            Connections, schema creation, transactions, backups
   money.py         Cents <-> Decimal
-  audit.py         audit_log rows and transaction snapshots
+  audit.py         audit_log rows and transaction and budget snapshots
   identity.py      Which installation and user is running (created on first open)
   ledger.py        Account list, registers, adding and editing transactions
+  budget.py        Budget ledger and budget schedules: reading and editing
   qif/             QIF parser, transfer matching, import plan, budget
                    conversion, database writer
   web/             Local web server (localhost only) and the browser UI files

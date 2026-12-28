@@ -13,6 +13,9 @@
 // Right-clicking a transaction opens the page's own menu for that row
 // (Delete, Duplicate, Move to another account). Shift+right-click, or
 // right-clicking inside a value being typed, still gives the browser's menu.
+//
+// A transaction's split lines open inline under its row (splits.js). The
+// Budget ledger at the end of the sidebar is in budget.js.
 
 const PAGE = 500;
 
@@ -56,6 +59,7 @@ function parseClrMark(text) {
 const NEW = "new";
 
 const state = {
+  view: "account",     // "account" (a register) or "budget" (budget.js)
   accounts: [],
   accountId: null,
   register: null,      // last /register response
@@ -65,7 +69,8 @@ const state = {
   saves: new Set(),    // changes sent to the server and not yet answered
   drafts: new Map(),   // account id -> what is typed in its blank row
   isPrimary: false,    // only the primary installation sets or undoes R
-  menu: null,          // the open row menu: {id, tbody}
+  menu: null,          // the open row menu: {id, tbody, line}
+  splitOpen: null,     // the transaction (id, or NEW) whose split lines are open
 };
 
 const $ = (id) => document.getElementById(id);
@@ -166,7 +171,7 @@ function renderAccounts() {
       + `${moneyHtml(total)}</div>`;
     for (const a of members) {
       const classes = ["account"];
-      if (a.id === state.accountId) classes.push("selected");
+      if (a.id === state.accountId && state.view === "account") classes.push("selected");
       if (a.is_archived) classes.push("archived");
       html += `<button type="button" class="${classes.join(" ")}" data-id="${a.id}"`
         + ` title="${escapeHtml(a.path)}${a.is_archived ? " (archived)" : ""}">`
@@ -175,6 +180,9 @@ function renderAccounts() {
     }
     html += "</div>";
   }
+  html += `<div class="group"><div class="group-head"><span>Budget</span></div>`
+    + `<button type="button" class="account${state.view === "budget" ? " selected" : ""}"`
+    + ` data-view="budget"><span class="name">Budget ledger</span></button></div>`;
   $("account-list").innerHTML = html;
   const net = state.accounts.reduce((sum, a) => sum + a.balance, 0);
   $("networth").innerHTML = moneyHtml(net);
@@ -183,7 +191,11 @@ function renderAccounts() {
 // ---- register -----------------------------------------------------------------
 
 async function selectAccount(id) {
+  if (state.view === "account" && state.register && !(await closeSplit())) return;
   if (state.editor) closeEditor(false);
+  if (state.view === "budget") leaveBudget();
+  state.view = "account";
+  localStorage.setItem("view", "account");
   state.accountId = id;
   state.register = null;
   state.pendingFocus = null;
@@ -213,6 +225,7 @@ function renderRegister() {
   const acct = reg.account;
   const liability = acct.kind === "liability";
   $("empty").hidden = true;
+  $("budget-view").hidden = true;
   $("register-view").hidden = false;
   $("account-name").textContent = acct.path;
   const shown = reg.rows.length;
@@ -237,6 +250,11 @@ function renderRegister() {
   closeRowMenu();  // its row is about to be replaced
 
   // Remember an editor that is open while the rows are redrawn.
+  const reopenSplit = saveSplitEditorForRender();
+  if (state.splitOpen !== null && state.splitOpen !== NEW
+      && !reg.rows.some((r) => r.id === state.splitOpen)) {
+    state.splitOpen = null;  // deleted, or moved to another account
+  }
   let reopen = null;
   if (state.editor) {
     const ed = state.editor;
@@ -264,6 +282,7 @@ function renderRegister() {
     const cell = findCell(id, field);
     if (cell) openEditor(cell);
   }
+  if (!state.editor) restoreSplitEditorAfterRender(reopenSplit);
 }
 
 function rowById(id) {
@@ -282,7 +301,7 @@ function rowId(tbody) {
 
 function blankDraft(date) {
   return { date: date || todayText(), check_number: "", payee: "", payment: "",
-           deposit: "", category: "", memo: "", cleared: "uncleared" };
+           deposit: "", category: "", memo: "", cleared: "uncleared", splits: [] };
 }
 
 // What is typed in this account's blank row; kept when another account is chosen.
@@ -298,17 +317,18 @@ function currentDraft() {
 // Has anything been typed besides the date?
 function draftTouched(draft) {
   return FIELDS.some((f) => f !== "date" && draft[f].trim() !== "")
-    || draft.cleared !== "uncleared";
+    || draft.cleared !== "uncleared" || draft.splits.length > 0;
 }
 
 function draftHtml() {
   const draft = currentDraft();
   const row = { draft };
   const cell = (field, extra = "") => {
-    const text = draft[field];
-    return `<span class="cell editable ${extra}" data-field="${field}"`
+    const text = fieldText(row, field);
+    const reason = lockReason(row, field);
+    return `<span class="cell ${reason ? "locked" : "editable"} ${extra}" data-field="${field}"`
       + ` data-placeholder="${PLACEHOLDERS[field]}"`
-      + ` title="${escapeHtml(text || PLACEHOLDERS[field])}">${escapeHtml(text)}</span>`;
+      + ` title="${escapeHtml(reason || text || PLACEHOLDERS[field])}">${escapeHtml(text)}</span>`;
   };
   return `<tbody class="txn draft" data-id="${NEW}">`
     + `<tr class="l1">`
@@ -323,9 +343,10 @@ function draftHtml() {
     + `Enter</button>`
     + `<button type="button" data-action="clear" title="Empty this row">Clear</button></td>`
     + `</tr><tr class="l2">`
-    + `<td></td><td></td><td>${cell("category")}</td>`
+    + `<td>${splitToggleHtml(NEW, row)}</td><td></td>`
+    + `<td>${cell("category", draft.splits.length ? "split" : "")}</td>`
     + `<td colspan="4">${cell("memo")}</td>`
-    + `</tr></tbody>`;
+    + `</tr>${state.splitOpen === NEW ? draftSplitLinesHtml(draft) : ""}</tbody>`;
 }
 
 const PLACEHOLDERS = {
@@ -367,10 +388,15 @@ function redrawDraft() {
       cell.textContent = model.textContent;
       continue;
     }
-    const text = draft[cell.dataset.field];
+    const field = cell.dataset.field;
+    const text = fieldText({ draft }, field);
+    const reason = lockReason({ draft }, field);
     cell.classList.remove("editing", "saving");
+    cell.classList.toggle("locked", !!reason);
+    cell.classList.toggle("editable", !reason);
+    if (field === "category") cell.classList.toggle("split", draft.splits.length > 0);
     cell.textContent = text;
-    cell.title = text || PLACEHOLDERS[cell.dataset.field];
+    cell.title = reason || text || PLACEHOLDERS[field];
   }
 }
 
@@ -380,14 +406,17 @@ async function recordDraft() {
   const accountId = state.accountId;
   const draft = currentDraft();
   if (!draftTouched(draft)) return true;
+  // Lines with nothing typed in them are left out.
+  const body = { ...draft, splits: draft.splits.filter(splitLineTouched) };
   let result;
   try {
-    result = await save(`/api/accounts/${accountId}/transactions`, draft, "POST");
+    result = await save(`/api/accounts/${accountId}/transactions`, body, "POST");
   } catch (err) {
     toast(err.message);
     return false;
   }
   state.drafts.set(accountId, blankDraft(draft.date));
+  if (state.splitOpen === NEW) state.splitOpen = null;
   if (accountId !== state.accountId) return true;
   state.pendingFocus = { id: NEW, field: "date" };
   await refreshAfterChange(result.id, { extra: 1, scroll: "bottom" });
@@ -396,8 +425,10 @@ async function recordDraft() {
 
 function clearDraft() {
   if (state.editor && state.editor.id === NEW) closeEditor();
+  if (sstate.editor && sstate.editor.key.startsWith("dsplit")) closeSplitEditor();
   state.drafts.set(state.accountId, blankDraft());
-  redrawDraft();
+  if (state.splitOpen === NEW) state.splitOpen = null;
+  renderRegister();
 }
 
 function findCell(id, field) {
@@ -411,7 +442,10 @@ function reconciledWhere(row) {
 
 // Why a value cannot be typed over, or null if it can.
 function lockReason(row, field) {
-  if (row.draft) return null;
+  if (row.draft) {
+    return row.draft.splits.length && ["category", "payment", "deposit"].includes(field)
+      ? "Split: change its lines below the row." : null;
+  }
   switch (field) {
     case "cleared":
       return row.cleared === "reconciled" && !state.isPrimary
@@ -424,7 +458,7 @@ function lockReason(row, field) {
       if (row.locked) {
         return `${reconciledWhere(row)}: the amount and category cannot be changed.`;
       }
-      if (!row.simple) return "Split transaction: change it in the split editor.";
+      if (!row.simple) return "Split transaction: click Split to change its lines.";
       return null;
     default:
       return null;
@@ -434,7 +468,13 @@ function lockReason(row, field) {
 // The text a value shows, and the text its editor starts with.
 function fieldText(row, field) {
   if (field === "cleared") return CLR_MARKS[(row.draft || row).cleared];
-  if (row.draft) return row.draft[field] ?? "";
+  if (row.draft) {
+    if (row.draft.splits.length && field === "category") return "--Split--";
+    if (row.draft.splits.length && (field === "payment" || field === "deposit")) {
+      return effectText(draftSplitTotal(row.draft))[field];
+    }
+    return row.draft[field] ?? "";
+  }
   switch (field) {
     case "date": return formatDate(row.date);
     case "payment": return row.amount < 0 ? money(-row.amount) : "";
@@ -478,9 +518,9 @@ function rowHtml(row, kind) {
     + `<td class="r">${cellHtml(row, "deposit", "num")}</td>`
     + `<td class="r bal">${moneyHtml(shownBalance(kind, row.balance))}</td>`
     + `</tr><tr class="l2">`
-    + `<td></td><td></td><td>${category}</td>`
+    + `<td>${splitToggleHtml(row.id, row)}</td><td></td><td>${category}</td>`
     + `<td colspan="4">${cellHtml(row, "memo")}</td>`
-    + `</tr></tbody>`;
+    + `</tr>${state.splitOpen === row.id ? splitLinesHtml(row) : ""}</tbody>`;
 }
 
 // ---- editing ------------------------------------------------------------------
@@ -542,10 +582,18 @@ function closeEditor() {
 // The next value to edit after (id, field), moving forward (1) or back (-1).
 function neighbour(id, field, step) {
   if (id === NEW) {
-    // Stay in the blank row; past the memo is its Enter button.
-    const f = TAB_ORDER.indexOf(field) + step;
-    if (f >= TAB_ORDER.length) return { button: true };
-    return f < 0 ? null : { id: NEW, field: TAB_ORDER[f] };
+    // Stay in the blank row; past the memo are its split lines, if open, and
+    // then its Enter button.
+    const row = rowById(NEW);
+    let f = TAB_ORDER.indexOf(field);
+    for (;;) {
+      f += step;
+      if (f >= TAB_ORDER.length) {
+        return state.splitOpen === NEW ? { split: "dsplit:0:category" } : { button: true };
+      }
+      if (f < 0) return null;
+      if (!lockReason(row, TAB_ORDER[f])) return { id: NEW, field: TAB_ORDER[f] };
+    }
   }
   const rows = state.register.rows;
   let r = rows.findIndex((row) => row.id === id);
@@ -582,6 +630,8 @@ async function commitEditor(step, fromBlur = false) {
     } else if (next && next.button) {
       document.querySelector(`tbody.txn[data-id="${NEW}"] button[data-action="record"]`)
         .focus();
+    } else if (next && next.split) {
+      openSplitEditor(findSplitCell(next.split));
     } else if (next) {
       openEditor(findCell(next.id, next.field));
     }
@@ -679,18 +729,31 @@ function rowMenuItems(row) {
   ];
 }
 
-function openRowMenu(tbody, x, y) {
+// A split line's menu. line: {split: id} or {draftIndex}.
+function splitMenuItems(row, line) {
+  let disabled = null;
+  if (line.split !== undefined) {
+    if (row.locked) disabled = `${reconciledWhere(row)}: its lines cannot be deleted.`;
+    else if (row.splits.length <= 1) {
+      disabled = "This is the transaction's only line; change its category instead.";
+    }
+  }
+  return [{ action: "delete-split", label: "Delete split line", disabled }];
+}
+
+// line: a split line of the transaction, for its own menu.
+function openRowMenu(tbody, x, y, line = null) {
   closeRowMenu();
   const id = rowId(tbody);
   const row = rowById(id);
   if (!row) return;
   const menu = $("row-menu");
-  menu.innerHTML = rowMenuItems(row).map((item) => item.separator ? "<hr>"
+  menu.innerHTML = (line ? splitMenuItems(row, line) : rowMenuItems(row)).map((item) => item.separator ? "<hr>"
     : `<button type="button" role="menuitem" data-action="${item.action}"`
       + (item.disabled ? ` disabled title="${escapeHtml(item.disabled)}"` : "")
       + `>${escapeHtml(item.label)}</button>`).join("");
   tbody.classList.add("menu-open");
-  state.menu = { id, tbody };
+  state.menu = { id, tbody, line };
 
   // Show it at the pointer, kept inside the window.
   menu.style.left = "0px";
@@ -711,9 +774,12 @@ function closeRowMenu() {
 }
 
 function runRowMenu(action) {
-  const { id } = state.menu;
+  const { id, line } = state.menu;
   closeRowMenu();
-  if (action === "delete") deleteTransaction(id);
+  if (action === "delete-split") {
+    if (line.split !== undefined) deleteSplitLine(id, line.split);
+    else deleteDraftSplitLine(line.draftIndex);
+  } else if (action === "delete") deleteTransaction(id);
   else if (action === "duplicate") duplicateTransaction(id);
   else if (action === "move") moveTransaction(id);
 }
@@ -835,6 +901,9 @@ async function loadChoices() {
   const options = (list) => list.map((v) => `<option value="${escapeHtml(v)}">`).join("");
   $("payee-list").innerHTML = options(choices.payees);
   $("category-list").innerHTML = options(choices.categories);
+  $("budget-category-list").innerHTML = options(choices.budget_categories.map((c) => c.path));
+  bstate.categoryKinds = new Map(choices.budget_categories.map(
+    (c) => [c.path.toLowerCase(), c.kind]));
 }
 
 // ---- close --------------------------------------------------------------------
@@ -845,8 +914,12 @@ async function closeApp() {
   const btn = $("close-btn");
   btn.disabled = true;
   if (state.editor) await commitEditor(null, true);
+  if (state.view === "account" && state.register && !(await closeSplit())) {
+    btn.disabled = false;
+    return;
+  }
   await Promise.allSettled([...state.saves]);
-  if (!(await recordUnfinished())) {
+  if (!(await budgetBeforeClose()) || !(await recordUnfinished())) {
     btn.disabled = false;
     return;
   }
@@ -883,7 +956,10 @@ async function recordUnfinished() {
 function wireEvents() {
   $("account-list").addEventListener("click", (e) => {
     const btn = e.target.closest("button.account");
-    if (btn) selectAccount(Number(btn.dataset.id)).catch((err) => toast(err.message));
+    if (!btn) return;
+    const shown = btn.dataset.view === "budget" ? showBudget()
+      : selectAccount(Number(btn.dataset.id));
+    shown.catch((err) => toast(err.message));
   });
 
   $("show-archived").checked = state.showArchived;
@@ -900,11 +976,33 @@ function wireEvents() {
   });
 
   document.querySelector("table.register").addEventListener("click", (e) => {
+    const tbody = e.target.closest("tbody.txn");
+    if (e.target.closest('button[data-action="split"]')) {
+      toggleSplit(rowId(tbody));
+      return;
+    }
+    if (e.target.closest('button[data-action="split-record"]')) {
+      if (sstate.editor) commitSplitEditor(null);
+      else recordSplitLine(rowId(tbody));
+      return;
+    }
     const action = e.target.closest(".draft-buttons button");
     if (action) {
       if (action.dataset.action === "clear") clearDraft();
       else if (state.editor && state.editor.id === NEW) commitEditor(null);
-      else recordDraft();
+      else {
+        if (sstate.editor) closeSplitEditor(true);
+        recordDraft();
+      }
+      return;
+    }
+    const line = e.target.closest(".scell.editable");
+    if (line) {
+      if (!line.classList.contains("editing")) openSplitEditor(line);
+      return;
+    }
+    if (e.target.closest(".cell.split.locked") && tbody) {
+      toggleSplit(rowId(tbody));
       return;
     }
     const clr = e.target.closest(".cell[data-clr]");
@@ -921,7 +1019,16 @@ function wireEvents() {
   document.querySelector("table.register").addEventListener("contextmenu", (e) => {
     if (e.shiftKey || e.target.closest("input")) return;
     const tbody = e.target.closest("tbody.txn");
-    if (!tbody || tbody.dataset.id === NEW) return;
+    if (!tbody) return;
+    const line = e.target.closest("tr.sl");
+    if (line) {
+      if (line.classList.contains("draft")) return;  // a blank line
+      e.preventDefault();
+      openRowMenu(tbody, e.clientX, e.clientY, line.dataset.split
+        ? { split: Number(line.dataset.split) } : { draftIndex: Number(line.dataset.dsplit) });
+      return;
+    }
+    if (tbody.dataset.id === NEW) return;
     e.preventDefault();
     openRowMenu(tbody, e.clientX, e.clientY);
   });
@@ -947,6 +1054,7 @@ function wireEvents() {
     const count = state.register.rows.length + PAGE;
     loadRegister({ count, scroll: "earlier" }).catch((err) => toast(err.message));
   });
+  wireBudgetEvents();
 }
 
 async function start() {
@@ -961,10 +1069,12 @@ async function start() {
     state.isPrimary = session.is_primary;
     loadChoices().catch((err) => toast(err.message));
     const saved = Number(localStorage.getItem("accountId"));
-    if (state.accounts.some((a) => a.id === saved)) await selectAccount(saved);
+    if (localStorage.getItem("view") === "budget") await showBudget();
+    else if (state.accounts.some((a) => a.id === saved)) await selectAccount(saved);
   } catch (err) {
     toast(err.message);
   }
 }
 
-start();
+// budget.js is loaded after this file; both have run by DOMContentLoaded.
+document.addEventListener("DOMContentLoaded", start);

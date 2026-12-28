@@ -109,7 +109,7 @@ def test_register_rows_and_running_balance(books):
     assert rows[0]["cleared"] == "reconciled" and rows[0]["payee"] == "Employer"
     assert rows[1]["category"] == "Groceries" and rows[1]["simple"]
     assert rows[2]["category"] == ledger.SPLIT_LABEL and not rows[2]["simple"]
-    assert len(rows[2]["splits"]) == 3
+    assert len(rows[2]["splits"]) == 2  # every split but this account's own
 
 
 def test_register_pages_back_from_the_newest(books):

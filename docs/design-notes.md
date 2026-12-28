@@ -363,6 +363,28 @@ reports never need to exclude anything.
   (`ON DELETE RESTRICT`). It can be archived, and its budget history stays in
   reports.
 
+### Budget ledger in the UI (budget.py, web/static/budget.js)
+
+- "Budget ledger" at the end of the sidebar shows the budget schedules at the
+  top and the budget entries below them, oldest first, newest at the bottom.
+  Each entry or schedule is one row with its Income and Spending totals; its
+  ▸ button opens it to show its lines. One is open at a time, as with split
+  transactions in a register: opening another closes the first, asking
+  about a new line typed there but not added.
+- **Amounts are shown as "how much is budgeted"**, whatever the category's
+  kind: 410.00 of Groceries, 5,000.00 of Salary. The UI and API never see
+  the stored signs; budget.py converts. Income lines are in the Income
+  column, spending lines in Spending; a negative amount takes budget away.
+  Changing a line's category keeps the shown amount.
+- Values are typed over as in a register. The blank row at the end adds an
+  entry with its first line (an entry always has at least one line); the
+  blank line inside an open entry or schedule adds a line. Right-click:
+  Duplicate, New schedule from this entry (archived categories left out,
+  repeated categories added together), Delete. A schedule's frequency, end
+  date, auto-enter and active flag are in its Settings dialog.
+- Nothing can be changed on a satellite; the server refuses it too.
+- Running due schedules (making their entries) is not written yet.
+
 ### QIF import conversion (src/household_finance/qif/budget.py)
 
 Turned on by command-line options that name the budget account, its offset

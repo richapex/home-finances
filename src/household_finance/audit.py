@@ -71,3 +71,28 @@ def transaction_snapshot(conn: sqlite3.Connection, txn_id: int,
         "import_batch_id": t["import_batch_id"], "source_ref": t["source_ref"],
         "splits": out,
     }
+
+
+def _budget_lines(conn: sqlite3.Connection, sql: str, parent_id: int,
+                  paths: dict[int, str]) -> list[dict]:
+    return [{"account_id": r["account_id"], "account": paths[r["account_id"]],
+             "amount": format_money(from_cents(r["amount"])), "memo": r["memo"]}
+            for r in conn.execute(sql, (parent_id,))]
+
+
+def budget_entry_snapshot(conn: sqlite3.Connection, entry_id: int,
+                          paths: dict[int, str]) -> dict:
+    snap = row_snapshot(conn, "budget_entries", entry_id)
+    snap["lines"] = _budget_lines(
+        conn, "SELECT * FROM budget_entry_lines WHERE budget_entry_id = ?"
+              " ORDER BY sort_order, id", entry_id, paths)
+    return snap
+
+
+def budget_schedule_snapshot(conn: sqlite3.Connection, schedule_id: int,
+                             paths: dict[int, str]) -> dict:
+    snap = row_snapshot(conn, "budget_schedules", schedule_id)
+    snap["lines"] = _budget_lines(
+        conn, "SELECT * FROM budget_schedule_lines WHERE budget_schedule_id = ?"
+              " ORDER BY sort_order, id", schedule_id, paths)
+    return snap
