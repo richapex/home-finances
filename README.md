@@ -191,7 +191,11 @@ are shown; a button at the top loads earlier ones.
 Click any value (date, number, payee, payment, deposit, category or memo) and
 type over it. **Enter** saves, **Tab** saves and moves to the next value, and
 **Escape** puts the old value back. Click the **Clr** column to mark a
-transaction cleared or not cleared. Dates can be typed as `M/D/YYYY`,
+transaction cleared or not cleared. Tab also stops at **Clr**, between the
+payment and the deposit: type **C** to mark the transaction cleared, **R** to
+mark it reconciled, or delete the letter to mark it not cleared. Only the
+primary installation can mark a transaction reconciled or take an **R** off.
+Dates can be typed as `M/D/YYYY`,
 `M/D/YY` or `M/D` (this year). Transfers show the other account in brackets,
 such as `[Visa]`. A new payee name is added to the payee list.
 
@@ -208,7 +212,8 @@ Archived accounts have no blank row.
 
 Some values cannot be changed here:
 
-- A reconciled transaction (**R**) keeps its date, amount and category.
+- A reconciled transaction (**R**) keeps its date, amount and category. Take
+  the **R** off first to change them.
 - A split transaction (`--Split--`) keeps its amount and category until the
   split editor is written. Hover over `--Split--` to see the splits.
 - A transaction cannot be moved to an archived category.

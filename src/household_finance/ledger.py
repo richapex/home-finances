@@ -5,16 +5,22 @@ flips the sign of liability balances for display.
 
 Rules for changing a transaction from a register:
 
-* The date, the amount and the category of a transaction that has a
-  reconciled split cannot be changed (schema.sql: editing reconciled splits is
-  blocked). Its payee, check number and memo can be.
+* The date, the amount and the category of a transaction that is reconciled
+  in a real account (asset or liability) cannot be changed (schema.sql:
+  editing reconciled splits is blocked). Its payee, check number and memo can
+  be. The cleared status of a category's split does not lock anything: only
+  accounts are reconciled against statements, and the Quicken import gives a
+  category's split the status of the account's split.
 * The amount and the category can be changed only on a simple transaction:
   two splits, one in this account and one in another. A split transaction is
   shown as "--Split--" and is changed in a split editor (not written yet).
 * A split cannot be moved TO an archived account, or to the register's own
   account.
-* Reconciled status is set only by reconciliation; the register toggles
-  between uncleared and cleared.
+* The cleared status (uncleared, cleared or reconciled) can be set by hand
+  in either direction, but only on the primary installation can a
+  transaction be marked reconciled or stop being reconciled: reconciliation
+  happens only there. A split that stops being reconciled leaves its
+  reconciliation.
 
 A new transaction is entered in the blank row at the end of a register. It has
 two splits: one in the register's account and one in the category (or, for a
@@ -150,7 +156,7 @@ def register(conn: sqlite3.Connection, account_id: int, limit: int = 500,
                 "payee": h["payee"] or "", "memo": h["memo"], "category": category,
                 "amount": r["amount"], "cleared": cleared, "balance": balance,
                 "simple": simple,
-                "locked": any(s["cleared"] == "reconciled" for s in splits[txn_id]),
+                "locked": _locks(splits[txn_id]),
                 "splits": [] if simple else [
                     {"category": _category_label(paths[s["account_id"]], s["kind"]),
                      "amount": s["amount"], "memo": s["memo"]} for s in splits[txn_id]],
@@ -255,6 +261,20 @@ def _payee_id(conn: sqlite3.Connection, name: str, ident: Identity) -> int | Non
     return cur.lastrowid
 
 
+def _locks(splits: list[sqlite3.Row]) -> bool:
+    """Is the transaction reconciled in an account, so that its date, amount
+    and category are kept? Rows need cleared and the account's kind."""
+    return any(s["cleared"] == "reconciled" and s["kind"] in ("asset", "liability")
+               for s in splits)
+
+
+def _check_cleared(cleared: str, ident: Identity) -> None:
+    if cleared not in ("uncleared", "cleared", "reconciled"):
+        raise LedgerError("cleared status must be uncleared, cleared or reconciled")
+    if cleared == "reconciled" and not ident.is_primary:
+        raise LedgerError("only the primary installation can mark a transaction reconciled")
+
+
 def update_transaction(conn: sqlite3.Connection, txn_id: int, account_id: int,
                        change: TransactionChange, ident: Identity) -> None:
     """Apply what was typed into one row of account_id's register."""
@@ -264,19 +284,23 @@ def update_transaction(conn: sqlite3.Connection, txn_id: int, account_id: int,
         if txn is None:
             raise NotFound(f"no transaction with id {txn_id}")
         splits = conn.execute(
-            "SELECT id, account_id, amount, cleared FROM splits WHERE transaction_id = ?",
+            "SELECT s.id, s.account_id, s.amount, s.cleared, a.kind FROM splits s"
+            " JOIN accounts a ON a.id = s.account_id WHERE s.transaction_id = ?",
             (txn_id,)).fetchall()
         mine = [s for s in splits if s["account_id"] == account_id]
         others = [s for s in splits if s["account_id"] != account_id]
         if not mine:
             raise NotFound(f"transaction {txn_id} is not in account {account_id}")
         simple = len(mine) == 1 and len(others) == 1
-        locked = any(s["cleared"] == "reconciled" for s in splits)
+        locked = _locks(splits)
+        locked_here = any(s["cleared"] == "reconciled" for s in mine)
         old = transaction_snapshot(conn, txn_id)
 
         def need_editable(what: str) -> None:
             if locked:
-                raise LedgerError(f"the {what} of a reconciled transaction cannot be changed")
+                where = "" if locked_here else " in another account"
+                raise LedgerError(f"the {what} of a transaction reconciled{where}"
+                                  " cannot be changed")
 
         def need_simple(what: str) -> None:
             need_editable(what)
@@ -327,12 +351,16 @@ def update_transaction(conn: sqlite3.Connection, txn_id: int, account_id: int,
                 conn.execute("UPDATE splits SET amount = ? WHERE id = ?",
                              (-new_amount, others[0]["id"]))
         if change.cleared is not None:
-            if change.cleared not in ("uncleared", "cleared"):
-                raise LedgerError("cleared status must be uncleared or cleared")
-            if any(s["cleared"] == "reconciled" for s in mine):
-                raise LedgerError("a reconciled transaction stays reconciled")
-            conn.execute("UPDATE splits SET cleared = ? WHERE transaction_id = ?"
-                         " AND account_id = ?", (change.cleared, txn_id, account_id))
+            _check_cleared(change.cleared, ident)
+            was_reconciled = any(s["cleared"] == "reconciled" for s in mine)
+            if was_reconciled and change.cleared != "reconciled" and not ident.is_primary:
+                raise LedgerError("only the primary installation can change a "
+                                  "reconciled transaction's cleared status")
+            conn.execute(
+                "UPDATE splits SET cleared = ?,"
+                " reconciliation_id = CASE WHEN ? = 'reconciled' THEN reconciliation_id END"
+                " WHERE transaction_id = ? AND account_id = ?",
+                (change.cleared, change.cleared, txn_id, account_id))
 
         new = transaction_snapshot(conn, txn_id)
         if new == old:
@@ -384,8 +412,7 @@ def create_transaction(conn: sqlite3.Connection, account_id: int,
                                     (UNCATEGORIZED_UUID,)).fetchone()["id"]
 
         cleared = entry.cleared or "uncleared"
-        if cleared not in ("uncleared", "cleared"):
-            raise LedgerError("cleared status must be uncleared or cleared")
+        _check_cleared(cleared, ident)
 
         row_uuid = new_uuid()
         now = utc_now()

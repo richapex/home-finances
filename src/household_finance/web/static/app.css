@@ -219,6 +219,7 @@ body {
 .cell.split { font-style: italic; }
 .cell.clr { cursor: pointer; text-align: center; font-weight: 600; }
 .cell.clr.reconciled { cursor: default; }
+.cell.clr input { text-align: center; padding: 0; }
 .cell.editing { padding: 0; overflow: visible; }
 .cell.saving { opacity: 0.5; }
 .cell input {

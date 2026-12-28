@@ -244,8 +244,6 @@ def test_reconciled_transaction_keeps_date_amount_and_category(books):
     for field, value in [("date", "1/2/2026"), ("deposit", "1"), ("category", "Groceries")]:
         with pytest.raises(LedgerError, match="reconciled"):
             books.change(books.paycheck, **{field: value})
-    with pytest.raises(LedgerError, match="reconciled"):
-        books.change(books.paycheck, cleared="uncleared")
     books.change(books.paycheck, memo="January", payee="New Employer")  # allowed
     books.change(books.paycheck, category="Salary")  # unchanged: allowed
 
@@ -268,8 +266,73 @@ def test_toggle_cleared(books):
     books.change(books.food, cleared="cleared")
     assert books.splits(books.food)[books.checking] == (-5000, "cleared")
     assert books.splits(books.food)[books.groceries] == (5000, "uncleared")
-    with pytest.raises(LedgerError):
-        books.change(books.food, cleared="reconciled")
+    books.change(books.food, cleared="uncleared")
+    assert books.splits(books.food)[books.checking] == (-5000, "uncleared")
+    with pytest.raises(LedgerError, match="uncleared, cleared or reconciled"):
+        books.change(books.food, cleared="maybe")
+
+
+def test_mark_reconciled_by_hand_and_undo(books):
+    books.change(books.food, cleared="reconciled")
+    assert books.splits(books.food)[books.checking] == (-5000, "reconciled")
+    with pytest.raises(LedgerError, match="reconciled"):
+        books.change(books.food, payment="1")  # now locked
+    books.change(books.food, cleared="cleared")
+    assert books.splits(books.food)[books.checking] == (-5000, "cleared")
+    books.change(books.food, payment="1")  # unlocked again
+
+
+def test_unreconciled_imported_transaction_can_be_changed(books):
+    # As imported from Quicken: the category's split is reconciled too.
+    assert books.splits(books.paycheck)[books.salary] == (-100000, "reconciled")
+    books.change(books.paycheck, cleared="uncleared")
+    books.change(books.paycheck, date="1/2/2026", deposit="1000.01", category="Groceries")
+    assert books.splits(books.paycheck)[books.checking] == (100001, "uncleared")
+
+
+def test_transfer_reconciled_in_the_other_account_stays_locked(books):
+    savings = add_account(books.conn, "Savings", "asset", "savings")
+    move = add_transaction(books.conn, "2026-01-09", (books.checking, -1000), (savings, 1000))
+    books.conn.execute("UPDATE splits SET cleared = 'reconciled' WHERE transaction_id = ?"
+                       " AND account_id = ?", (move, savings))
+    with pytest.raises(LedgerError, match="reconciled in another account"):
+        books.change(move, payment="20")
+    rows = {r["id"]: r for r in ledger.register(books.conn, books.checking)["rows"]}
+    assert rows[move]["locked"] and rows[move]["cleared"] == "uncleared"
+    assert not rows[books.food]["locked"]
+
+
+def test_unreconciling_leaves_the_reconciliation(books):
+    rec = books.conn.execute(
+        "INSERT INTO reconciliations (account_id, statement_date, statement_start_balance,"
+        " statement_ending_balance) VALUES (?, '2026-01-31', 0, 100000)",
+        (books.checking,)).lastrowid
+    books.conn.execute("UPDATE splits SET reconciliation_id = ? WHERE transaction_id = ?"
+                       " AND account_id = ?", (rec, books.paycheck, books.checking))
+    books.change(books.paycheck, cleared="uncleared")
+    row = books.conn.execute("SELECT cleared, reconciliation_id FROM splits"
+                             " WHERE transaction_id = ? AND account_id = ?",
+                             (books.paycheck, books.checking)).fetchone()
+    assert tuple(row) == ("uncleared", None)
+
+
+def test_satellite_cannot_set_or_undo_reconciled(books):
+    satellite = identity.establish(books.conn, "rich", "LAPTOP")
+    assert not satellite.is_primary
+
+    def change(txn, **fields):
+        ledger.update_transaction(books.conn, txn, books.checking,
+                                  TransactionChange(**fields), satellite)
+
+    with pytest.raises(LedgerError, match="primary"):
+        change(books.food, cleared="reconciled")
+    with pytest.raises(LedgerError, match="primary"):
+        change(books.paycheck, cleared="cleared")
+    with pytest.raises(LedgerError, match="primary"):
+        ledger.create_transaction(books.conn, books.checking,
+                                  TransactionChange(date="1/1/2026", cleared="reconciled"),
+                                  satellite)
+    change(books.food, cleared="cleared")  # c is fine anywhere
 
 
 def test_transaction_must_be_in_the_account(books):
@@ -343,7 +406,7 @@ def test_new_transaction_is_audited(books):
     ({"date": "1/1/2026", "category": "Nope"}, "no category"),
     ({"date": "1/1/2026", "category": "[Checking]"}, "its own account"),
     ({"date": "1/1/2026", "category": "Old Hobby"}, "archived"),
-    ({"date": "1/1/2026", "cleared": "reconciled"}, "uncleared or cleared"),
+    ({"date": "1/1/2026", "cleared": "maybe"}, "uncleared, cleared or reconciled"),
 ])
 def test_new_transaction_rules(books, fields, message):
     before = books.conn.execute("SELECT count(*) FROM transactions").fetchone()[0]

@@ -2,7 +2,8 @@
 
 // Account list on the left, the chosen account's register on the right.
 // Every value in a register row can be clicked and typed over; Enter or Tab
-// saves it, Escape puts it back.
+// saves it, Escape puts it back. The Clr column is typed over too (C, R, or
+// nothing), and clicking it toggles cleared.
 //
 // A blank row at the end of the register enters a new transaction. Its values
 // are kept in the page as they are typed. Enter, or the row's Enter button
@@ -28,8 +29,24 @@ const SUBTYPE_NAMES = {
   other_liability: "Other liability",
 };
 
-// Tab order of the values in a row.
+// The text values of a row.
 const FIELDS = ["date", "check_number", "payee", "payment", "deposit", "category", "memo"];
+
+// Tab order of the values in a row, as they appear on screen.
+const TAB_ORDER = ["date", "check_number", "payee", "payment", "cleared", "deposit",
+                   "category", "memo"];
+
+// What the Clr column shows for each cleared status.
+const CLR_MARKS = { uncleared: "", cleared: "c", reconciled: "R" };
+
+// The cleared status for what was typed in the Clr column; null if not one.
+function parseClrMark(text) {
+  const t = text.trim().toLowerCase();
+  if (t === "") return "uncleared";
+  if (t === "c" || t === "*" || t === "x") return "cleared";
+  if (t === "r") return "reconciled";
+  return null;
+}
 
 // data-id of the blank row at the end of the register.
 const NEW = "new";
@@ -43,6 +60,7 @@ const state = {
   showArchived: localStorage.getItem("showArchived") === "1",
   saves: new Set(),    // changes sent to the server and not yet answered
   drafts: new Map(),   // account id -> what is typed in its blank row
+  isPrimary: false,    // only the primary installation sets or undoes R
 };
 
 const $ = (id) => document.getElementById(id);
@@ -304,6 +322,14 @@ const PLACEHOLDERS = {
 // other way round, since a transaction has only one amount.
 function setDraftValue(field, value) {
   const draft = currentDraft();
+  if (field === "cleared") {
+    const status = parseClrMark(value);
+    if (status === null) toast("Clr takes C, R, or nothing.");
+    else if (status === "reconciled" && !state.isPrimary) {
+      toast("Only the primary installation can mark a transaction reconciled.");
+    } else draft.cleared = status;
+    return;
+  }
   draft[field] = value.trim();
   if (field === "payment" && draft.payment) draft.deposit = "";
   if (field === "deposit" && draft.deposit) draft.payment = "";
@@ -317,13 +343,20 @@ function redrawDraft() {
   const draft = currentDraft();
   for (const cell of tbody.querySelectorAll(".cell[data-field]")) {
     if (state.editor && state.editor.cell === cell) continue;
+    if (cell.dataset.field === "cleared") {
+      const fresh = document.createElement("template");
+      fresh.innerHTML = clearedHtml({ cleared: draft.cleared });
+      const model = fresh.content.firstChild;
+      cell.className = model.className;
+      cell.title = model.title;
+      cell.textContent = model.textContent;
+      continue;
+    }
     const text = draft[cell.dataset.field];
     cell.classList.remove("editing", "saving");
     cell.textContent = text;
     cell.title = text || PLACEHOLDERS[cell.dataset.field];
   }
-  const clr = tbody.querySelector(".cell[data-clr]");
-  clr.outerHTML = clearedHtml({ cleared: draft.cleared });
 }
 
 // Send the blank row to the server. On success the row starts over, keeping
@@ -356,16 +389,26 @@ function findCell(id, field) {
   return document.querySelector(`tbody.txn[data-id="${id}"] .cell[data-field="${field}"]`);
 }
 
+// A locked row is reconciled here, or (a transfer) in the other account.
+function reconciledWhere(row) {
+  return row.cleared === "reconciled" ? "Reconciled" : "Reconciled in the other account";
+}
+
 // Why a value cannot be typed over, or null if it can.
 function lockReason(row, field) {
   if (row.draft) return null;
   switch (field) {
+    case "cleared":
+      return row.cleared === "reconciled" && !state.isPrimary
+        ? "Reconciled: only the primary installation can change this." : null;
     case "date":
-      return row.locked ? "Reconciled: the date cannot be changed." : null;
+      return row.locked ? `${reconciledWhere(row)}: the date cannot be changed.` : null;
     case "category":
     case "payment":
     case "deposit":
-      if (row.locked) return "Reconciled: the amount and category cannot be changed.";
+      if (row.locked) {
+        return `${reconciledWhere(row)}: the amount and category cannot be changed.`;
+      }
       if (!row.simple) return "Split transaction: change it in the split editor.";
       return null;
     default:
@@ -375,6 +418,7 @@ function lockReason(row, field) {
 
 // The text a value shows, and the text its editor starts with.
 function fieldText(row, field) {
+  if (field === "cleared") return CLR_MARKS[(row.draft || row).cleared];
   if (row.draft) return row.draft[field] ?? "";
   switch (field) {
     case "date": return formatDate(row.date);
@@ -398,11 +442,13 @@ function cellHtml(row, field, extraClass = "") {
 }
 
 function clearedHtml(row) {
-  const mark = { uncleared: "", cleared: "c", reconciled: "R" }[row.cleared];
-  const title = { uncleared: "Not cleared. Click to mark cleared.",
-                  cleared: "Cleared. Click to mark not cleared.",
-                  reconciled: "Reconciled" }[row.cleared];
-  return `<span class="cell clr ${row.cleared}" data-clr="1" title="${title}">${mark}</span>`;
+  const title = { uncleared: "Not cleared. Click, or type C, to mark cleared.",
+                  cleared: "Cleared. Click, or delete the c, to mark not cleared.",
+                  reconciled: state.isPrimary
+                    ? "Reconciled. Type C, or delete the R, to change it."
+                    : "Reconciled" }[row.cleared];
+  return `<span class="cell clr ${row.cleared}" data-clr="1" data-field="cleared"`
+    + ` title="${title}">${CLR_MARKS[row.cleared]}</span>`;
 }
 
 function rowHtml(row, kind) {
@@ -443,7 +489,8 @@ function openEditor(cell, value) {
   input.value = value ?? original;
   if (field === "payee") input.setAttribute("list", "payee-list");
   if (field === "category") input.setAttribute("list", "category-list");
-  if (id === NEW) input.placeholder = PLACEHOLDERS[field];
+  if (id === NEW && PLACEHOLDERS[field]) input.placeholder = PLACEHOLDERS[field];
+  if (field === "cleared") input.maxLength = 1;
   cell.classList.add("editing");
   cell.replaceChildren(input);
   state.editor = { id, field, input, cell, original };
@@ -480,22 +527,22 @@ function closeEditor() {
 function neighbour(id, field, step) {
   if (id === NEW) {
     // Stay in the blank row; past the memo is its Enter button.
-    const f = FIELDS.indexOf(field) + step;
-    if (f >= FIELDS.length) return { button: true };
-    return f < 0 ? null : { id: NEW, field: FIELDS[f] };
+    const f = TAB_ORDER.indexOf(field) + step;
+    if (f >= TAB_ORDER.length) return { button: true };
+    return f < 0 ? null : { id: NEW, field: TAB_ORDER[f] };
   }
   const rows = state.register.rows;
   let r = rows.findIndex((row) => row.id === id);
-  let f = FIELDS.indexOf(field);
+  let f = TAB_ORDER.indexOf(field);
   for (;;) {
     f += step;
-    if (f >= FIELDS.length) { f = 0; r += 1; }
-    if (f < 0) { f = FIELDS.length - 1; r -= 1; }
+    if (f >= TAB_ORDER.length) { f = 0; r += 1; }
+    if (f < 0) { f = TAB_ORDER.length - 1; r -= 1; }
     if (r >= rows.length && !state.register.account.is_archived) {
       return { id: NEW, field: "date" };  // on into the blank row
     }
     if (r < 0 || r >= rows.length) return null;
-    if (!lockReason(rows[r], FIELDS[f])) return { id: rows[r].id, field: FIELDS[f] };
+    if (!lockReason(rows[r], TAB_ORDER[f])) return { id: rows[r].id, field: TAB_ORDER[f] };
   }
 }
 
@@ -525,7 +572,10 @@ async function commitEditor(step, fromBlur = false) {
     return;
   }
 
-  if (value.trim() === ed.original.trim()) {
+  // The Clr column sends a status; C and c are the same.
+  const sent = ed.field === "cleared" ? parseClrMark(value) : value;
+  if (ed.field === "cleared" ? sent === rowById(ed.id).cleared
+      : value.trim() === ed.original.trim()) {
     closeEditor();
     if (next) openEditor(findCell(next.id, next.field));
     return;
@@ -535,8 +585,9 @@ async function commitEditor(step, fromBlur = false) {
   ed.cell.classList.add("saving");
   ed.input.readOnly = true;
   try {
+    if (sent === null) throw new Error("Clr takes C, R, or nothing.");
     await save(`/api/transactions/${ed.id}`,
-               { account_id: state.accountId, [ed.field]: value });
+               { account_id: state.accountId, [ed.field]: sent });
   } catch (err) {
     toast(err.message);
     ed.cell.classList.remove("saving");
@@ -677,7 +728,7 @@ function wireEvents() {
     }
     const clr = e.target.closest(".cell[data-clr]");
     if (clr) {
-      toggleCleared(clr);
+      if (!clr.classList.contains("editing")) toggleCleared(clr);
       return;
     }
     const cell = e.target.closest(".cell.editable");
@@ -701,6 +752,7 @@ async function start() {
       session.database,
       session.is_primary ? "primary" : "satellite",
     ].join(" · ");
+    state.isPrimary = session.is_primary;
     loadChoices().catch((err) => toast(err.message));
     const saved = Number(localStorage.getItem("accountId"));
     if (state.accounts.some((a) => a.id === saved)) await selectAccount(saved);
