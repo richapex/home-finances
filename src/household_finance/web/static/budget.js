@@ -82,6 +82,7 @@ async function showBudget() {
   if (state.view === "account" && state.register && !(await closeSplit())) return;
   if (state.editor) closeEditor(false);
   closeRowMenu();
+  if (state.view === "report") leaveReport();
   state.view = "budget";
   localStorage.setItem("view", "budget");
   renderAccounts();

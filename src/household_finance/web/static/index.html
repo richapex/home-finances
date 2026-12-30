@@ -8,6 +8,7 @@
   <script src="app.js" defer></script>
   <script src="splits.js" defer></script>
   <script src="budget.js" defer></script>
+  <script src="report.js" defer></script>
 </head>
 <body>
   <header class="topbar">
@@ -114,6 +115,47 @@
               <tr><th></th><th>Date</th><th>Kind</th><th>Memo / Category · Memo</th>
                 <th class="r">Income</th><th class="r">Spending</th><th></th></tr>
             </thead>
+          </table>
+        </div>
+      </section>
+
+      <section id="report-view" class="register-view report-view" hidden>
+        <div class="register-head">
+          <div>
+            <h2>Budget vs. actual</h2>
+            <div id="report-sub" class="muted"></div>
+          </div>
+          <div class="report-controls">
+            <label>Dates
+              <select id="report-range">
+                <option value="all">All time</option>
+                <option value="this-month">This month</option>
+                <option value="last-month">Last month</option>
+                <option value="this-year">This year</option>
+                <option value="last-year">Last year</option>
+                <option value="last-12">Last 12 months</option>
+                <option value="custom">Custom…</option>
+              </select>
+            </label>
+            <span id="report-custom" class="report-custom" hidden>
+              <input type="text" id="report-from" placeholder="From M/D/YYYY" autocomplete="off">
+              <span class="muted">to</span>
+              <input type="text" id="report-to" placeholder="To (today)" autocomplete="off">
+            </span>
+            <label class="check"><input type="checkbox" id="report-empty"> Categories with no activity</label>
+            <label class="check"><input type="checkbox" id="report-archived"> Archived categories</label>
+          </div>
+        </div>
+        <div class="register-scroll">
+          <table class="register report" id="report-table">
+            <colgroup>
+              <col class="w-desc"><col class="w-amt"><col class="w-amt"><col class="w-amt">
+            </colgroup>
+            <thead>
+              <tr><th>Category</th><th class="r">Budgeted</th><th class="r">Actual</th>
+                <th class="r" title="Actual minus budgeted. Red is unfavorable: spending over budget, or income short of it.">Over / under</th></tr>
+            </thead>
+            <tbody id="report-body"></tbody>
           </table>
         </div>
       </section>

@@ -444,3 +444,64 @@ dropped; 58 categories archived. Compared with an import without
 conversion, all real account balances match except Opening Balances
 (-$16,273.00, the dropped opening balance), and actual - budgeted matches
 for all 2,376 category-years.
+
+## 8. Reports
+
+### Approach
+
+Quicken has dozens of report types, each with its own Customize dialog. The
+household uses two of them: budget vs. actual for each category, and all
+transactions in one or more categories. So the app has those two reports and
+no general report builder. The two are linked: a total in the first opens
+the transactions behind it in the second.
+
+Rules for both:
+
+- **Few settings.** A date range (presets plus a custom range) and a few
+  checkboxes. No options for columns, fonts, layout or subtotals.
+- **Drill down instead of configuring.** Detail comes from clicking a
+  number, not from building a more detailed report.
+- **Settings in the address.** A report's settings are kept in the page
+  address (`#budget-report?range=this-year`) as well as between visits, so
+  a bookmark is a saved report.
+- **Double-entry removes options.** Reports count category splits, so
+  transfers between real accounts never appear and need no setting, and a
+  split transaction is counted line by line.
+- **Escape hatch.** Anything unusual can be answered with CSV export (not
+  written yet) or SQL against the SQLite file, so the report screens do not
+  need to cover every case.
+
+### Budget vs. actual (reports.py, web/static/report.js)
+
+- "Budget vs. actual" under Reports in the sidebar. `GET
+  /api/reports/budget?from=&to=&archived=` returns it, from
+  `v_budget_activity`.
+- **Date range:** All time (the default, up to today), this month, last
+  month, this year, last year, last 12 months, or custom. Both ends are
+  included. All time shows each category's carried-over balance.
+- **Columns:** Budgeted, Actual, Over / under, all in shown amounts (income
+  and spending both positive). Over / under is actual - budgeted: positive is
+  over budget for spending and more than expected for income. Red marks the
+  unfavorable side either way.
+- **Rows:** an Income section and a Spending section, each in category-tree
+  order with a total, then Net (income less spending). A parent's amounts
+  include its subcategories; its ▸ button folds them away (remembered). When
+  a parent has amounts of its own as well, an "(itself)" line under it shows
+  them.
+- **Hidden by default:** categories with no budget and no actual in the
+  range, and archived categories. Archived ones are not dropped: each
+  section adds them together in one "Archived categories (N)" row, and the
+  totals and Net include them, so the totals are always the whole books and
+  the rows shown add up to them. A checkbox lists them individually.
+
+### Transactions in categories (not written yet)
+
+- Filter: one or more categories (a parent includes its subcategories) and
+  the same date range.
+- Columns: Date, Account, Payee, Category, Memo, Amount, with a total. One
+  row per category split, so a split transaction shows only its matching
+  lines. Clicking a column heading sorts by it; clicking a row opens the
+  transaction in its account's register.
+- From Budget vs. actual: clicking a category's Actual opens this report for
+  that category and range; clicking Budgeted will show that category's
+  budget ledger lines.

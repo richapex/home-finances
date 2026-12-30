@@ -21,7 +21,7 @@ from fastapi.middleware.trustedhost import TrustedHostMiddleware
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from .. import budget, db, identity, ledger
+from .. import budget, db, identity, ledger, reports
 
 HOST = "127.0.0.1"
 
@@ -381,6 +381,15 @@ def create_app(db_path: str | Path, api_docs: bool = False) -> FastAPI:
 
     line_routes(budget.ENTRY, "/api/budget/entries", "/api/budget/entry-lines")
     line_routes(budget.SCHEDULE, "/api/budget/schedules", "/api/budget/schedule-lines")
+
+    # -- reports ---------------------------------------------------------------
+
+    @app.get("/api/reports/budget")
+    def budget_report(date_from: str | None = Query(None, alias="from"),
+                      date_to: str | None = Query(None, alias="to"),
+                      archived: bool = False,
+                      conn: sqlite3.Connection = Depends(get_conn)) -> dict:
+        return call(reports.budget_vs_actual, conn, date_from, date_to, archived)
 
     # Mounted last so the /api routes above take precedence.
     static_dir = str(resources.files("household_finance.web").joinpath("static"))
