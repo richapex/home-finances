@@ -451,9 +451,10 @@ for all 2,376 category-years.
 
 Quicken has dozens of report types, each with its own Customize dialog. The
 household uses two of them: budget vs. actual for each category, and all
-transactions in one or more categories. So the app has those two reports and
-no general report builder. The two are linked: a total in the first opens
-the transactions behind it in the second.
+transactions in one or more categories. So the app has those two reports,
+plus a one-page budget status, and no general report builder. The first two
+are linked: a total in the first opens the transactions behind it in the
+second.
 
 Rules for both:
 
@@ -479,10 +480,11 @@ Rules for both:
 - **Date range:** All time (the default, up to today), this month, last
   month, this year, last year, last 12 months, or custom. Both ends are
   included. All time shows each category's carried-over balance.
-- **Columns:** Budgeted, Actual, Over / under, all in shown amounts (income
-  and spending both positive). Over / under is actual - budgeted: positive is
-  over budget for spending and more than expected for income. Red marks the
-  unfavorable side either way.
+- **Columns:** Budgeted, Actual, Under / over, all in shown amounts (income
+  and spending both positive). Under / over is budgeted - actual for
+  spending, so over budget is negative, and actual - budgeted for income and
+  Net, so less than expected is negative. Negative is always the unfavorable
+  side, and is red. (The stored amounts keep the sign rule in section 7.)
 - **Rows:** an Income section and a Spending section, each in category-tree
   order with a total, then Net (income less spending). A parent's amounts
   include its subcategories; its ▸ button folds them away (remembered). When
@@ -493,6 +495,24 @@ Rules for both:
   section adds them together in one "Archived categories (N)" row, and the
   totals and Net include them, so the totals are always the whole books and
   the rows shown add up to them. A checkbox lists them individually.
+
+### Budget status (reports.py, web/static/status.js)
+
+- "Budget status" under Reports in the sidebar (`#budget-status`). `GET
+  /api/reports/budget-status` returns it. It has no settings.
+- **Rows:** only categories with a current allocation: a line on an active
+  budget schedule that has not ended, on a category that is not archived.
+  Subcategories without one, archived ones included, are merged into the
+  nearest category above that has one (the tooltip lists them). A
+  subcategory with one has its own row and is not in its parent's amounts,
+  so nothing is counted twice. Categories with no allocation at or above
+  them are not in the report, so its totals are not the whole books.
+- **Monthly and Annual budget** come from the schedules as they are now, not
+  from past entries: annual is 12 times a monthly schedule's amount. Other
+  frequencies are converted by runs per year; "once" schedules do not count.
+- **Last 12 months** is the actual amount for the 12 months ending today.
+- **Under / over** is all time through today, with the same sign as in
+  Budget vs. actual: under budget is positive, over budget is negative (red).
 
 ### Transactions in categories (not written yet)
 

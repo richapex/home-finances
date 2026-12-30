@@ -7,8 +7,9 @@
 // section 8.
 //
 // Amounts are shown amounts: income and spending are both positive.
-// Over/under is actual - budgeted; red marks the unfavorable side, which is
-// spending over budget or income short of it.
+// Under/over is negative (red) on the unfavorable side: it is budgeted -
+// actual for spending, so over budget is negative, and actual - budgeted for
+// income, so income short of its budget is negative.
 //
 // Parent categories include their subcategories, and their ▸ button folds
 // them away. The settings are kept between visits and are also in the
@@ -97,7 +98,7 @@ async function showReport() {
   if (state.view === "account" && state.register && !(await closeSplit())) return;
   if (state.editor) closeEditor(false);
   closeRowMenu();
-  if (state.view === "budget") leaveBudget();
+  leaveView("report");
   state.view = "report";
   localStorage.setItem("view", "report");
   renderAccounts();
@@ -148,14 +149,14 @@ function reloadReport() {
 
 // ---- drawing ------------------------------------------------------------------
 
-function overUnderHtml(diff, favorableWhenPositive) {
-  const bad = favorableWhenPositive ? diff < 0 : diff > 0;
-  return `<span class="num${bad ? " bad" : ""}">${money(diff)}</span>`;
+function underOverHtml(budgeted, actual, kind) {
+  const diff = kind === "income" ? actual - budgeted : budgeted - actual;
+  return `<span class="num${diff < 0 ? " bad" : ""}">${money(diff)}</span>`;
 }
 
 function amountCells(budgeted, actual, kind) {
   return `<td class="r">${moneyHtml(budgeted)}</td><td class="r">${moneyHtml(actual)}</td>`
-    + `<td class="r">${overUnderHtml(actual - budgeted, kind === "income")}</td>`;
+    + `<td class="r">${underOverHtml(budgeted, actual, kind)}</td>`;
 }
 
 function hasActivity(r) {

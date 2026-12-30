@@ -8,12 +8,17 @@ that is the stored amount with its sign flipped.
 from __future__ import annotations
 
 import sqlite3
-from datetime import date
+from datetime import date, timedelta
 
-from .budget import shown
+from .budget import add_months, shown
 from .ledger import LedgerError, parse_date
 
 KINDS = ("income", "expense")
+
+# How many times a year a schedule of each frequency runs. A "once" schedule
+# is not a recurring allocation.
+RUNS_PER_YEAR = {"daily": 365, "weekly": 52, "biweekly": 26, "semimonthly": 24, "monthly": 12,
+                 "quarterly": 4, "semiannually": 2, "annually": 1}
 
 
 def _range(date_from: str | None, date_to: str | None) -> tuple[str | None, str]:
@@ -48,8 +53,9 @@ def budget_vs_actual(conn: sqlite3.Connection, date_from: str | None = None,
       the whole books and the rows shown still add up to them.
     * net: income less spending, budgeted and actual.
 
-    Over/under is actual - budgeted in shown amounts: for spending, positive
-    is over budget; for income, positive is more than expected.
+    The UI shows under/over with the favorable side positive, as
+    budget_status does: budgeted - actual for spending, actual - budgeted
+    for income and net.
     """
     start, end = _range(date_from, date_to)
     sums = {r["account_id"]: (r["budgeted"], r["actual"]) for r in conn.execute(
@@ -112,3 +118,86 @@ def budget_vs_actual(conn: sqlite3.Connection, date_from: str | None = None,
     net = {"budgeted": income["budgeted"] - spending["budgeted"],
            "actual": income["actual"] - spending["actual"]}
     return {"from": start, "to": end, "sections": sections, "net": net}
+
+
+def _annual_allocations(conn: sqlite3.Connection) -> dict[int, float]:
+    """Category id -> stored cents a year, from the budget schedules that are
+    still running. Archived categories get no allocations (see
+    budget.run_due_schedules), so they are left out."""
+    annual: dict[int, float] = {}
+    for r in conn.execute(
+            "SELECT l.account_id, l.amount, s.frequency, s.interval_count"
+            "  FROM budget_schedule_lines l"
+            "  JOIN budget_schedules s ON s.id = l.budget_schedule_id"
+            "  JOIN accounts a ON a.id = l.account_id"
+            " WHERE s.is_active = 1 AND a.is_archived = 0 AND s.frequency <> 'once'"
+            "   AND (s.end_date IS NULL OR s.next_due_date <= s.end_date)"):
+        annual[r["account_id"]] = (annual.get(r["account_id"], 0)
+                                   + r["amount"] * RUNS_PER_YEAR[r["frequency"]]
+                                   / r["interval_count"])
+    return {cat: amount for cat, amount in annual.items() if round(amount)}
+
+
+def budget_status(conn: sqlite3.Connection, today: date | None = None) -> dict:
+    """The categories that currently have a budget allocation, with their
+    monthly and annual allocation, the last 12 months' actual amount, and the
+    all-time over/under.
+
+    Subcategories without an allocation of their own, archived ones included,
+    are merged into the nearest category above them that has one. Those with
+    one have their own row and are not counted in their parent's.
+
+    Returns {"from", "to", "sections"}: the 12 months ending today, and one
+    section per kind that has rows, {kind, rows, monthly, annual, actual,
+    remaining}. A row is {id, path, merged, monthly, annual, actual,
+    remaining}; merged lists the paths of the subcategories merged into it.
+
+    remaining is the all-time over/under with the favorable side positive:
+    for spending, budgeted - actual (under budget is positive, over budget is
+    negative); for income, actual - budgeted.
+    """
+    today = today or date.today()
+    end = today.isoformat()
+    start = (add_months(today, -12) + timedelta(days=1)).isoformat()
+    annual = _annual_allocations(conn)
+    cats = {r["id"]: r for r in conn.execute(
+        "SELECT id, parent_id, path, kind FROM v_account_paths"
+        " WHERE kind IN ('income', 'expense')")}
+    rows = {cat: {"id": cat, "path": cats[cat]["path"], "merged": [],
+                  "monthly": round(shown(amount, cats[cat]["kind"]) / 12),
+                  "annual": round(shown(amount, cats[cat]["kind"])),
+                  "actual": 0, "remaining": 0}
+            for cat, amount in annual.items()}
+
+    sums = {r["account_id"]: r for r in conn.execute(
+        "SELECT account_id, SUM(budgeted) - SUM(actual) AS remaining,"
+        "       SUM(CASE WHEN activity_date >= ? THEN actual ELSE 0 END) AS actual"
+        "  FROM v_budget_activity WHERE activity_date <= ? GROUP BY account_id", (start, end))}
+    for c in cats.values():
+        target = c["id"]
+        while target is not None and target not in rows:
+            target = cats[target]["parent_id"] if target in cats else None
+        if target is None:
+            continue
+        row = rows[target]
+        if target != c["id"]:
+            row["merged"].append(c["path"])
+        if c["id"] in sums:
+            row["actual"] += shown(sums[c["id"]]["actual"], c["kind"])
+            # Stored signs already make this favorable-positive for both kinds.
+            row["remaining"] += sums[c["id"]]["remaining"]
+
+    def tree_order(path: str) -> list[str]:
+        return path.casefold().split(":")
+
+    sections = []
+    for kind in KINDS:
+        members = sorted((r for r in rows.values() if cats[r["id"]]["kind"] == kind),
+                         key=lambda r: tree_order(r["path"]))
+        for r in members:
+            r["merged"].sort(key=tree_order)
+        if members:
+            sections.append({"kind": kind, "rows": members,
+                             **{k: sum(r[k] for r in members)
+                                for k in ("monthly", "annual", "actual", "remaining")}})
+    return {"from": start, "to": end, "sections": sections}

@@ -16,7 +16,8 @@
 //
 // A transaction's split lines open inline under its row (splits.js). The
 // Budget ledger at the end of the sidebar is in budget.js, and the Budget
-// vs. actual report below it in report.js.
+// vs. actual and Budget status reports below it are in report.js and
+// status.js.
 
 const PAGE = 500;
 
@@ -60,7 +61,8 @@ function parseClrMark(text) {
 const NEW = "new";
 
 const state = {
-  view: "account",     // "account" (a register), "budget" (budget.js) or "report" (report.js)
+  view: "account",     // "account" (a register), "budget" (budget.js), "report" (report.js)
+                       // or "status" (status.js)
   accounts: [],
   accountId: null,
   register: null,      // last /register response
@@ -186,10 +188,20 @@ function renderAccounts() {
     + ` data-view="budget"><span class="name">Budget ledger</span></button></div>`
     + `<div class="group"><div class="group-head"><span>Reports</span></div>`
     + `<button type="button" class="account${state.view === "report" ? " selected" : ""}"`
-    + ` data-view="report"><span class="name">Budget vs. actual</span></button></div>`;
+    + ` data-view="report"><span class="name">Budget vs. actual</span></button>`
+    + `<button type="button" class="account${state.view === "status" ? " selected" : ""}"`
+    + ` data-view="status"><span class="name">Budget status</span></button></div>`;
   $("account-list").innerHTML = html;
   const net = state.accounts.reduce((sum, a) => sum + a.balance, 0);
   $("networth").innerHTML = moneyHtml(net);
+}
+
+// Put away the budget or report on screen, unless it is the one to show next.
+function leaveView(next) {
+  if (state.view === next) return;
+  if (state.view === "budget") leaveBudget();
+  else if (state.view === "report") leaveReport();
+  else if (state.view === "status") leaveStatus();
 }
 
 // ---- register -----------------------------------------------------------------
@@ -197,8 +209,7 @@ function renderAccounts() {
 async function selectAccount(id) {
   if (state.view === "account" && state.register && !(await closeSplit())) return;
   if (state.editor) closeEditor(false);
-  if (state.view === "budget") leaveBudget();
-  if (state.view === "report") leaveReport();
+  leaveView("account");
   state.view = "account";
   localStorage.setItem("view", "account");
   state.accountId = id;
@@ -964,7 +975,7 @@ function wireEvents() {
     if (!btn) return;
     const view = btn.dataset.view;
     const shown = view === "budget" ? showBudget() : view === "report" ? showReport()
-      : selectAccount(Number(btn.dataset.id));
+      : view === "status" ? showStatus() : selectAccount(Number(btn.dataset.id));
     shown.catch((err) => toast(err.message));
   });
 
@@ -1062,6 +1073,7 @@ function wireEvents() {
   });
   wireBudgetEvents();
   wireReportEvents();
+  wireStatusEvents();
 }
 
 async function start() {
@@ -1081,15 +1093,18 @@ async function start() {
     }
     loadChoices().catch((err) => toast(err.message));
     const saved = Number(localStorage.getItem("accountId"));
-    // An address naming the report wins over the view last used.
-    if (readReportHash() || localStorage.getItem("view") === "report") await showReport();
-    else if (localStorage.getItem("view") === "budget") await showBudget();
+    // An address naming a report wins over the view last used.
+    const view = location.hash === STATUS_HASH ? "status"
+      : readReportHash() ? "report" : localStorage.getItem("view");
+    if (view === "report") await showReport();
+    else if (view === "status") await showStatus();
+    else if (view === "budget") await showBudget();
     else if (state.accounts.some((a) => a.id === saved)) await selectAccount(saved);
   } catch (err) {
     toast(err.message);
   }
 }
 
-// budget.js and report.js are loaded after this file; all have run by
+// budget.js, report.js and status.js are loaded after this file; all have run by
 // DOMContentLoaded.
 document.addEventListener("DOMContentLoaded", start);

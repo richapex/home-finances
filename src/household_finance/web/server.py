@@ -391,6 +391,10 @@ def create_app(db_path: str | Path, api_docs: bool = False) -> FastAPI:
                       conn: sqlite3.Connection = Depends(get_conn)) -> dict:
         return call(reports.budget_vs_actual, conn, date_from, date_to, archived)
 
+    @app.get("/api/reports/budget-status")
+    def budget_status_report(conn: sqlite3.Connection = Depends(get_conn)) -> dict:
+        return call(reports.budget_status, conn)
+
     # Mounted last so the /api routes above take precedence.
     static_dir = str(resources.files("household_finance.web").joinpath("static"))
     app.mount("/", StaticFiles(directory=static_dir, html=True), name="static")

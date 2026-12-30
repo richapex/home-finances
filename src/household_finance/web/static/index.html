@@ -9,6 +9,7 @@
   <script src="splits.js" defer></script>
   <script src="budget.js" defer></script>
   <script src="report.js" defer></script>
+  <script src="status.js" defer></script>
 </head>
 <body>
   <header class="topbar">
@@ -153,9 +154,31 @@
             </colgroup>
             <thead>
               <tr><th>Category</th><th class="r">Budgeted</th><th class="r">Actual</th>
-                <th class="r" title="Actual minus budgeted. Red is unfavorable: spending over budget, or income short of it.">Over / under</th></tr>
+                <th class="r" title="Positive is under budget; negative (red) is over budget. For income, negative is less than expected.">Under / over</th></tr>
             </thead>
             <tbody id="report-body"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <section id="status-view" class="register-view report-view" hidden>
+        <div class="register-head">
+          <div>
+            <h2>Budget status</h2>
+            <div id="status-sub" class="muted"></div>
+          </div>
+        </div>
+        <div class="register-scroll">
+          <table class="register report" id="status-table">
+            <colgroup>
+              <col class="w-desc"><col class="w-amt"><col class="w-amt"><col class="w-amt"><col class="w-amt">
+            </colgroup>
+            <thead>
+              <tr><th>Category</th><th class="r">Monthly budget</th><th class="r">Annual budget</th>
+                <th class="r" id="status-actual">Last 12 months</th>
+                <th class="r" title="All time. Positive is under budget; negative (red) is over budget. For income, negative is less than expected.">Under / over</th></tr>
+            </thead>
+            <tbody id="status-body"></tbody>
           </table>
         </div>
       </section>
